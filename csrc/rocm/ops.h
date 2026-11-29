@@ -46,12 +46,13 @@ at::Tensor gemv_i8_rdna2(const at::Tensor& x, const at::Tensor& w,
 at::Tensor gemm_w8a8_i8_rdna2(const at::Tensor& x, const at::Tensor& w_i8,
                               const at::Tensor& w_scale,
                               const std::optional<at::Tensor>& bias,
-                              int64_t design);
-at::Tensor rdna_hc_up_gate_mix_prefill_i8(const at::Tensor& dai,
-                                          const at::Tensor& w_up_i8,
-                                          const at::Tensor& w_up_scale,
-                                          const at::Tensor& xn,
-                                          int64_t lora_rank, int64_t hc_count);
+                              int64_t design,
+                              const std::optional<at::Tensor>& w_colsum,
+                              bool asym);
+at::Tensor rdna_hc_up_gate_mix_prefill_i8(
+    const at::Tensor& dai, const at::Tensor& w_up_i8,
+    const at::Tensor& w_up_scale, const at::Tensor& xn, int64_t lora_rank,
+    int64_t hc_count, const std::optional<at::Tensor>& w_colsum, bool asym);
 std::tuple<at::Tensor, at::Tensor> rdna_gemv_act(
     const at::Tensor& x, const at::Tensor& w,
     const std::optional<at::Tensor>& scale, int64_t act_cols, double act_scale,
@@ -321,6 +322,13 @@ void fa_rdna2_paged_int4_fp16_block(
     torch::Tensor k_scale, torch::Tensor v_scale, torch::Tensor block_table,
     torch::Tensor cu_query_lens, torch::Tensor seq_lens, int64_t block_size,
     int64_t kv_splits, int64_t sliding_window, double scale, bool decode,
+    torch::Tensor out, bool use_rht = true);
+
+void fa_rdna2_paged_int8_fp16_block(
+    torch::Tensor Q, torch::Tensor key_cache, torch::Tensor value_cache,
+    torch::Tensor k_scale, torch::Tensor v_scale, torch::Tensor block_table,
+    torch::Tensor cu_query_lens, torch::Tensor seq_lens, int64_t block_size,
+    int64_t kv_splits, int64_t sliding_window, double scale, bool decode,
     torch::Tensor out);
 
 void fa_rdna2_prefill_paged_varlen(torch::Tensor Q, torch::Tensor key_cache,
@@ -546,6 +554,11 @@ void reshape_and_cache_int8_rdna2(
 );
 
 void reshape_and_cache_int4_fp16_rdna2(torch::Tensor key, torch::Tensor value,
+                                       torch::Tensor cache,
+                                       torch::Tensor slot_mapping,
+                                       bool use_rht = true);
+
+void reshape_and_cache_int8_fp16_rdna2(torch::Tensor key, torch::Tensor value,
                                        torch::Tensor cache,
                                        torch::Tensor slot_mapping);
 
@@ -1262,6 +1275,13 @@ torch::Tensor qsa_sparse_paged_attention_rdna2(
 // payload views [pages, heads, slots, D/2]; k_scale/v_scale are the scale
 // views [pages, heads, slots, D/32] onto the tail of the same records.
 torch::Tensor qsa_sparse_paged_attention_int4_rdna2(
+    const at::Tensor& q, const at::Tensor& k_cache, const at::Tensor& v_cache,
+    const at::Tensor& k_scale, const at::Tensor& v_scale,
+    const at::Tensor& logical_indices, const at::Tensor& block_table,
+    const at::Tensor& token_to_req, c10::optional<at::Tensor> out,
+    bool use_rht = true);
+
+torch::Tensor qsa_sparse_paged_attention_int8_rdna2(
     const at::Tensor& q, const at::Tensor& k_cache, const at::Tensor& v_cache,
     const at::Tensor& k_scale, const at::Tensor& v_scale,
     const at::Tensor& logical_indices, const at::Tensor& block_table,
