@@ -9,6 +9,7 @@ from vllm.model_executor.layers.quantization.base_config import (
     resolve_quant_method,
 )
 from vllm.model_executor.layers.quantization.rdna_hint_flex_names import (
+    HI2_QUANT_METHOD_NAMES,
     RDNA_HINT_FLEX_QUANT_METHOD_NAMES,
 )
 from vllm.platforms import current_platform
@@ -40,6 +41,7 @@ QuantizationMethods = Literal[
     "gpt_oss_mxfp4",
     "deepseek_v4_fp8",
     "exl3",
+    "fitq",
     "online",
     # Below are online quant shorthand names (see vllm.config.quantization).
     # Listed here as strings to avoid a circular import; kept in sync with
@@ -55,11 +57,16 @@ QuantizationMethods = Literal[
 ]
 QUANTIZATION_METHODS: list[str] = list(get_args(QuantizationMethods))
 # rdna_hint_flex names and aliases: see rdna_hint_flex_names.py.
-QUANTIZATION_METHODS += list(RDNA_HINT_FLEX_QUANT_METHOD_NAMES)
+QUANTIZATION_METHODS += list(RDNA_HINT_FLEX_QUANT_METHOD_NAMES) + list(
+    HI2_QUANT_METHOD_NAMES
+)
 if current_platform.is_rocm() and current_platform.supported_quantization:
     current_platform.supported_quantization.extend(
         n
-        for n in RDNA_HINT_FLEX_QUANT_METHOD_NAMES
+        for n in (
+            *RDNA_HINT_FLEX_QUANT_METHOD_NAMES,
+            *HI2_QUANT_METHOD_NAMES,
+        )
         if n not in current_platform.supported_quantization
     )
 
@@ -152,7 +159,9 @@ def get_quantization_config(quantization: str) -> type[QuantizationConfig]:
     from .exl3 import Exl3Config
     from .experts_int8 import ExpertsInt8Config
     from .fbgemm_fp8 import FBGEMMFp8Config
+    from .fitq import FITQConfig
     from .fp8 import Fp8Config
+    from .hi2 import HI2Config
     from .humming import HummingConfig
     from .inc import INCConfig
     from .modelopt import (
@@ -191,7 +200,9 @@ def get_quantization_config(quantization: str) -> type[QuantizationConfig]:
         "mxfp4": Mxfp4Config,
         "gpt_oss_mxfp4": GptOssMxfp4Config,
         "exl3": Exl3Config,
+        "fitq": FITQConfig,
         **{name: RdnaHintFlexConfig for name in RDNA_HINT_FLEX_QUANT_METHOD_NAMES},
+        **{name: HI2Config for name in HI2_QUANT_METHOD_NAMES},
         "deepseek_v4_fp8": deepseek_config,
         "humming": HummingConfig,
         "online": OnlineQuantizationConfig,

@@ -1790,11 +1790,14 @@ if(VLLM_GPU_LANG STREQUAL "HIP")
       "csrc/rocm/mono_qsa_decode_rdna2.cu"
       "csrc/rocm/fa_rdna2.cu"
       "csrc/rocm/rdna_hint_flex_rdna2.cu"
+      "csrc/rocm/hi2_rdna2.cu"
+      "csrc/rocm/fitq_rdna2.cu"
       "csrc/rocm/rdna_hint_flex_dense_gemm_rdna2.cu"
       "csrc/rocm/int4_fp16_kv_cache.cu"
       "csrc/rocm/int8_fp16_kv_cache.cu"
       "csrc/rocm/gemm_w8a8_fp8_dense_rdna2.cu"
       "csrc/rocm/gemm_w8a8_i8_rdna2.cu"
+      "csrc/rocm/dequant_i8_f16_rdna2.cu"
       "csrc/rocm/moe_q_gemm_rdna2.cu"
       "csrc/rocm/moe_w4a8_rdna2.cu"
       "csrc/rocm/gdn_decode_rdna2.cu"
@@ -1818,6 +1821,7 @@ if(VLLM_GPU_LANG STREQUAL "HIP")
       "csrc/rocm/mrope_rdna2.cu"
       "csrc/rocm/hc_rdna2.cu"
       "csrc/rocm/qsa_rdna2.cu"
+      "csrc/rocm/qsa_kvstream_rdna2.cu"
       "csrc/rocm/ple_short_conv_rdna2.cu"
       "csrc/rocm/v1_worker_rdna2.cu"
       "csrc/rocm/v1_input_batch_rdna2.cu"
@@ -1836,7 +1840,14 @@ if(VLLM_GPU_LANG STREQUAL "HIP")
       "csrc/rocm/rdna/dsv4/indexer_mqa_logits.cu"
       "csrc/rocm/rdna/dsv4/kv_insert.cu"
       "csrc/rocm/rdna/dsv4/mhc.cu"
-      "csrc/rocm/rdna/dsv4/sparse_mla_decode.cu")
+      "csrc/rocm/rdna/dsv4/sparse_mla_decode.cu"
+      # HYV4-Flash RDNA2 kernels (csrc/rocm/rdna/hy4/ layout).
+      "csrc/rocm/rdna/hy4/hy4_glue_rdna2.cu"
+      "csrc/rocm/rdna/hy4/ihc_rdna2.cu"
+      "csrc/rocm/rdna/hy4/engram_rdna2.cu"
+      "csrc/rocm/rdna/hy4/indexpool_rdna2.cu"
+      "csrc/rocm/rdna/hy4/sparse_mla_fp16_rdna2.cu"
+      "csrc/rocm/rdna/hy4/dfly_rdna2.cu")
     # moe_w8a16_fp8_rdna2.cu excluded from gfx1030 build (namespace parser
     # error per rdna2_extras commit 9ac015d0a9 / AGENTS.md 2026-08-05).
     # MoE experts fall back to existing CompressedTensorsWNA16MoEMethod
@@ -1888,6 +1899,8 @@ if(VLLM_GPU_LANG STREQUAL "HIP")
     # kernels (GEMM, attention) were measured with -O3 too.
     set_source_files_properties(
       "${CMAKE_CURRENT_BINARY_DIR}/csrc/rocm/rdna_hint_flex_dense_gemm_rdna2.hip"
+      "${CMAKE_CURRENT_BINARY_DIR}/csrc/rocm/hi2_rdna2.hip"
+      "${CMAKE_CURRENT_BINARY_DIR}/csrc/rocm/fitq_rdna2.hip"
       "${CMAKE_CURRENT_BINARY_DIR}/csrc/rocm/gemm_w8a8_i8_rdna2.hip"
       "${CMAKE_CURRENT_BINARY_DIR}/csrc/rocm/int4_fp16_kv_cache.hip"
       "${CMAKE_CURRENT_BINARY_DIR}/csrc/rocm/int8_fp16_kv_cache.hip"

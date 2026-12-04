@@ -861,6 +861,154 @@ def qsa_sparse_paged_attention_int8_rdna2(
     )
 
 
+def alloc_mapped_host_kv_rdna2(
+    nbytes: int,
+    headroom_bytes: int = 0,
+) -> torch.Tensor:
+    return torch.ops._rocm_C.alloc_mapped_host_kv_rdna2(
+        nbytes,
+        headroom_bytes,
+    )
+
+
+def map_fd_host_kv_rdna2(
+    fd: int,
+    nbytes: int,
+    headroom_bytes: int = 0,
+    zero_init: bool = False,
+) -> torch.Tensor:
+    return torch.ops._rocm_C.map_fd_host_kv_rdna2(
+        fd,
+        nbytes,
+        headroom_bytes,
+        zero_init,
+    )
+
+
+def qsa_kv_store_streamed_int4_rdna2(
+    key: torch.Tensor,
+    value: torch.Tensor,
+    host_mirror: torch.Tensor,
+    vram_cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    map_table: torch.Tensor,
+    page_size: int,
+    mode: int,
+    use_rht: bool | None = None,
+) -> None:
+    if use_rht is None:
+        from vllm.v1.attention.ops.int4_fp16_kv_layout import int4_kv_rht_enabled
+
+        use_rht = int4_kv_rht_enabled()
+    torch.ops._rocm_C.qsa_kv_store_streamed_int4_rdna2(
+        key,
+        value,
+        host_mirror,
+        vram_cache,
+        slot_mapping,
+        map_table,
+        page_size,
+        mode,
+        use_rht,
+    )
+
+
+def qsa_kv_store_streamed_fp16_rdna2(
+    key: torch.Tensor,
+    value: torch.Tensor,
+    host_mirror: torch.Tensor,
+    vram_cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    map_table: torch.Tensor,
+    page_size: int,
+    mode: int,
+) -> None:
+    torch.ops._rocm_C.qsa_kv_store_streamed_fp16_rdna2(
+        key,
+        value,
+        host_mirror,
+        vram_cache,
+        slot_mapping,
+        map_table,
+        page_size,
+        mode,
+    )
+
+
+def qsa_kv_resolve_raw_rdna2(
+    sel: torch.Tensor,
+    nsel: torch.Tensor,
+    res: torch.Tensor,
+    slot_block: torch.Tensor,
+    slot_state: torch.Tensor,
+    ctl: torch.Tensor,
+    host_mirror: torch.Tensor,
+    vram_ring: torch.Tensor,
+    miss_block: torch.Tensor,
+    miss_slot: torch.Tensor,
+) -> None:
+    torch.ops._rocm_C.qsa_kv_resolve_raw_rdna2(
+        sel,
+        nsel,
+        res,
+        slot_block,
+        slot_state,
+        ctl,
+        host_mirror,
+        vram_ring,
+        miss_block,
+        miss_slot,
+    )
+
+
+def qsa_kv_resolve_indices_rdna2(
+    logical_indices: torch.Tensor,
+    block_table: torch.Tensor,
+    token_to_req: torch.Tensor,
+    res: torch.Tensor,
+    slot_block: torch.Tensor,
+    slot_state: torch.Tensor,
+    ctl: torch.Tensor,
+    host_mirror: torch.Tensor,
+    vram_ring: torch.Tensor,
+    miss_block: torch.Tensor,
+    miss_slot: torch.Tensor,
+    out_ring_indices: torch.Tensor,
+    page_size: int,
+) -> None:
+    torch.ops._rocm_C.qsa_kv_resolve_indices_rdna2(
+        logical_indices,
+        block_table,
+        token_to_req,
+        res,
+        slot_block,
+        slot_state,
+        ctl,
+        host_mirror,
+        vram_ring,
+        miss_block,
+        miss_slot,
+        out_ring_indices,
+        page_size,
+    )
+
+
+def qsa_kv_stage_copy_rdna2(
+    host_mirror: torch.Tensor,
+    vram_stage: torch.Tensor,
+    active_hma_blocks: torch.Tensor,
+    num_active: int,
+    hma_block_bytes: int,
+) -> None:
+    torch.ops._rocm_C.qsa_kv_stage_copy_rdna2(
+        host_mirror,
+        vram_stage,
+        active_hma_blocks,
+        num_active,
+        hma_block_bytes,
+    )
+
+
 def qsa_expand_indices_rdna2(
     block_indices: torch.Tensor,
     query_positions: torch.Tensor,
@@ -1557,6 +1705,342 @@ def rdna_hint_flex_moe_gemm_rdna2(
     )  # fmt: skip
 
 
+def hi2_moe_transform_rdna2(
+    x: torch.Tensor,
+    src_div: int,
+    expert_ids_flat: torch.Tensor,
+    col_scale: torch.Tensor,
+    col_off: int,
+    act_offset: int,
+    out: torch.Tensor,
+) -> None:
+    """Wave32 zero-LDS 1D FWHT-128 activation transform for HI2 MoE."""
+    torch.ops._rocm_C.hi2_moe_transform_rdna2(
+        x, src_div, expert_ids_flat, col_scale, col_off, act_offset, out
+    )
+
+
+def hi2_moe_swiglu_transform_rdna2(
+    gate_up: torch.Tensor,
+    expert_ids_flat: torch.Tensor,
+    col_scale: torch.Tensor,
+    col_off: int,
+    act_offset: int,
+    gate_softcap: float,
+    up_softcap: float,
+    out: torch.Tensor,
+    act_mode: int = 0,
+) -> None:
+    """Fused softcapped/clamped SwiGLU + wave32 1D FWHT-128 transform for HI2 MoE."""
+    torch.ops._rocm_C.hi2_moe_swiglu_transform_rdna2(
+        gate_up,
+        expert_ids_flat,
+        col_scale,
+        col_off,
+        act_offset,
+        gate_softcap,
+        up_softcap,
+        out,
+        act_mode,
+    )
+
+
+def hi2_moe_gemm_rdna2(
+    x_rot: torch.Tensor,
+    sorted_ids: torch.Tensor,
+    expert_ids: torch.Tensor,
+    ntpp: torch.Tensor,
+    w: dict[str, torch.Tensor],
+    max_tiles128: int,
+    max_tiles64: int,
+    block_size_m: int,
+    num_parts: int,
+    rows_per_part: int,
+    k: int,
+    out: torch.Tensor,
+) -> None:
+    """Single-launch K-first coalesced HI2 MoE GEMM (Split-K BN=128 / v6 BN=64)."""
+    torch.ops._rocm_C.hi2_moe_gemm_rdna2(
+        x_rot,
+        sorted_ids,
+        expert_ids,
+        ntpp,
+        w["kcodes"],
+        w["bucket_off"],
+        w["row_scale"],
+        w["part_off"],
+        w["row_id"],
+        w["width_off"],
+        w["cb2"],
+        w["cb3_pack"],
+        w["cb4"],
+        max_tiles128,
+        max_tiles64,
+        block_size_m,
+        num_parts,
+        rows_per_part,
+        k,
+        out,
+    )
+
+
+def hi2_moe_prefill_rdna2(
+    x_rot: torch.Tensor,
+    sorted_ids: torch.Tensor,
+    cta_info: torch.Tensor,
+    w: dict[str, torch.Tensor],
+    max_tiles256: int,
+    num_parts: int,
+    rows_per_part: int,
+    k: int,
+    out: torch.Tensor,
+) -> None:
+    """Single-launch K-first coalesced A-in-LDS HI2 prefill MoE GEMM (BM=32, BN=256, KC=64)."""
+    torch.ops._rocm_C.hi2_moe_prefill_rdna2(
+        x_rot,
+        sorted_ids,
+        cta_info,
+        w["kcodes"],
+        w["bucket_off"],
+        w["row_scale"],
+        w["part_off"],
+        w["row_id"],
+        w["width_off"],
+        w["cb2"],
+        w["cb3_pack"],
+        w["cb4"],
+        max_tiles256,
+        num_parts,
+        rows_per_part,
+        k,
+        out,
+    )
+
+
+def hi2_moe_reduce_rdna2(
+    rows: torch.Tensor, topk_w: torch.Tensor, out: torch.Tensor
+) -> None:
+    """Deterministic ascending-k fp32 top-k weighted reduction -> fp16."""
+    torch.ops._rocm_C.hi2_moe_reduce_rdna2(rows, topk_w, out)
+
+
+def hi2_moe_transform_i8_rdna2(
+    x: torch.Tensor,
+    src_div: int,
+    expert_ids_flat: torch.Tensor,
+    col_scale: torch.Tensor,
+    col_off: int,
+    act_offset: int,
+    out_i8: torch.Tensor,
+    out_sc: torch.Tensor,
+) -> None:
+    """Wave32 1D FWHT-128 + per-token symmetric int8 quant for HI2 MoE."""
+    torch.ops._rocm_C.hi2_moe_transform_i8_rdna2(
+        x,
+        src_div,
+        expert_ids_flat,
+        col_scale,
+        col_off,
+        act_offset,
+        out_i8,
+        out_sc,
+    )
+
+
+def hi2_moe_swiglu_transform_i8_rdna2(
+    gate_up: torch.Tensor,
+    expert_ids_flat: torch.Tensor,
+    col_scale: torch.Tensor,
+    col_off: int,
+    act_offset: int,
+    gate_softcap: float,
+    up_softcap: float,
+    out_i8: torch.Tensor,
+    out_sc: torch.Tensor,
+    act_mode: int = 0,
+) -> None:
+    """Fused softcapped/clamped SwiGLU + 1D FWHT-128 + per-token sym int8 quant."""
+    torch.ops._rocm_C.hi2_moe_swiglu_transform_i8_rdna2(
+        gate_up,
+        expert_ids_flat,
+        col_scale,
+        col_off,
+        act_offset,
+        gate_softcap,
+        up_softcap,
+        out_i8,
+        out_sc,
+        act_mode,
+    )
+
+
+def hi2_moe_gemm_a8_rdna2(
+    x_i8: torch.Tensor,
+    x_sc: torch.Tensor,
+    x_src_div: int,
+    sorted_ids: torch.Tensor,
+    expert_ids: torch.Tensor,
+    ntpp: torch.Tensor,
+    w: dict[str, torch.Tensor],
+    max_tiles128: int,
+    max_tiles64: int,
+    block_size_m: int,
+    num_parts: int,
+    rows_per_part: int,
+    k: int,
+    out: torch.Tensor,
+) -> None:
+    """Single-launch K-first zero-LDS A8 sdot4 HI2 MoE GEMM (Split-K BN=128 / v6 BN=64)."""
+    torch.ops._rocm_C.hi2_moe_gemm_a8_rdna2(
+        x_i8,
+        x_sc,
+        x_src_div,
+        sorted_ids,
+        expert_ids,
+        ntpp,
+        w["kcodes_i8"],
+        w["bucket_off"],
+        w["row_scale_i8"],
+        w["part_off"],
+        w["row_id"],
+        w["width_off"],
+        w["cb2_i8"],
+        w["cb3_i8"],
+        w["cb4_i8"],
+        max_tiles128,
+        max_tiles64,
+        block_size_m,
+        num_parts,
+        rows_per_part,
+        k,
+        out,
+    )
+
+
+def hi2_moe_prefill_a8_rdna2(
+    x_i8: torch.Tensor,
+    x_sc: torch.Tensor,
+    x_src_div: int,
+    sorted_ids: torch.Tensor,
+    cta_info: torch.Tensor,
+    w: dict[str, torch.Tensor],
+    max_tiles512: int,
+    num_parts: int,
+    rows_per_part: int,
+    k: int,
+    out: torch.Tensor,
+) -> None:
+    """Single-launch K-first zero-LDS A8 sdot4 HI2 MoE prefill GEMM (BM=32, BN=512, KC=128)."""
+    torch.ops._rocm_C.hi2_moe_prefill_a8_rdna2(
+        x_i8,
+        x_sc,
+        x_src_div,
+        sorted_ids,
+        cta_info,
+        w["kcodes_i8"],
+        w["bucket_off"],
+        w["row_scale_i8"],
+        w["part_off"],
+        w["row_id"],
+        w["width_off"],
+        w["cb2_i8"],
+        w["cb3_i8"],
+        w["cb4_i8"],
+        max_tiles512,
+        num_parts,
+        rows_per_part,
+        k,
+        out,
+    )
+
+
+def hi2_moe_forward_a8_rdna2(
+    x: torch.Tensor,
+    flat_expert_ids: torch.Tensor,
+    topk_w: torch.Tensor,
+    sorted_ids: torch.Tensor,
+    expert_ids: torch.Tensor,
+    ntpp: torch.Tensor,
+    cta_info: torch.Tensor,
+    w13: dict[str, torch.Tensor],
+    w2: dict[str, torch.Tensor],
+    w13_col_off: int,
+    w13_act_offset: int,
+    w2_col_off: int,
+    w2_act_offset: int,
+    w13_mt512: int,
+    w13_mt128: int,
+    w13_mt64: int,
+    w2_mt512: int,
+    w2_mt128: int,
+    w2_mt64: int,
+    block_size_m: int,
+    inter_dim: int,
+    hidden_dim: int,
+    k13: int,
+    k2: int,
+    gate_cap: float,
+    up_cap: float,
+    act_mode: int,
+    act_i8: torch.Tensor,
+    act_sc: torch.Tensor,
+    inter_f16: torch.Tensor,
+    out: torch.Tensor,
+) -> None:
+    """Single-dispatch 5-stage A8 sdot4 HI2 MoE forward over caller workspaces."""
+    torch.ops._rocm_C.hi2_moe_forward_a8_rdna2(
+        x,
+        flat_expert_ids,
+        topk_w,
+        sorted_ids,
+        expert_ids,
+        ntpp,
+        cta_info,
+        w13["kcodes_i8"],
+        w13["bucket_off"],
+        w13["row_scale_i8"],
+        w13["part_off"],
+        w13["row_id"],
+        w13["width_off"],
+        w13["cb2_i8"],
+        w13["cb3_i8"],
+        w13["cb4_i8"],
+        w13["inv_col_scale"],
+        w2["kcodes_i8"],
+        w2["bucket_off"],
+        w2["row_scale_i8"],
+        w2["part_off"],
+        w2["row_id"],
+        w2["width_off"],
+        w2["cb2_i8"],
+        w2["cb3_i8"],
+        w2["cb4_i8"],
+        w2["inv_col_scale"],
+        w13_col_off,
+        w13_act_offset,
+        w2_col_off,
+        w2_act_offset,
+        w13_mt512,
+        w13_mt128,
+        w13_mt64,
+        w2_mt512,
+        w2_mt128,
+        w2_mt64,
+        block_size_m,
+        inter_dim,
+        hidden_dim,
+        k13,
+        k2,
+        gate_cap,
+        up_cap,
+        act_mode,
+        act_i8,
+        act_sc,
+        inter_f16,
+        out,
+    )
+
+
 def rdna_hint_flex_act_quant_rdna2(
     x: torch.Tensor,
     col_scale: torch.Tensor,
@@ -1780,6 +2264,242 @@ if hasattr(torch.ops, "_rocm_C") and hasattr(
 # Own guards: a _rocm_C built before these ops existed still has the ops above, and
 # register_fake on a missing op raises at import, which would break every model.
 if hasattr(torch.ops, "_rocm_C") and hasattr(
+    torch.ops._rocm_C, "hi2_moe_transform_rdna2"
+):
+
+    @register_fake("_rocm_C::hi2_moe_transform_rdna2")
+    def _hi2_moe_transform_rdna2_fake(*args) -> None:
+        return
+
+    @register_fake("_rocm_C::hi2_moe_swiglu_transform_rdna2")
+    def _hi2_moe_swiglu_transform_rdna2_fake(*args) -> None:
+        return
+
+    @register_fake("_rocm_C::hi2_moe_gemm_rdna2")
+    def _hi2_moe_gemm_rdna2_fake(*args) -> None:
+        return
+
+    if hasattr(torch.ops._rocm_C, "hi2_moe_prefill_rdna2"):
+
+        @register_fake("_rocm_C::hi2_moe_prefill_rdna2")
+        def _hi2_moe_prefill_rdna2_fake(*args) -> None:
+            return
+
+    @register_fake("_rocm_C::hi2_moe_reduce_rdna2")
+    def _hi2_moe_reduce_rdna2_fake(*args) -> None:
+        return
+
+    for _hi2_a8_op in (
+        "hi2_moe_transform_i8_rdna2",
+        "hi2_moe_swiglu_transform_i8_rdna2",
+        "hi2_moe_gemm_a8_rdna2",
+        "hi2_moe_prefill_a8_rdna2",
+    ):
+        if hasattr(torch.ops._rocm_C, _hi2_a8_op):
+
+            @register_fake(f"_rocm_C::{_hi2_a8_op}")
+            def _hi2_a8_fake(*args) -> None:
+                return
+
+
+def fitq_decode_tiles_rdna2(
+    streams: torch.Tensor,
+    code_id: int,
+    out_u8: torch.Tensor,
+) -> None:
+    """Decode FITQ trellis tiles [num_tiles, W] u32 -> [num_tiles, 16, 16] uint8."""
+    torch.ops._rocm_C.fitq_decode_tiles_rdna2(streams, code_id, out_u8)
+
+
+def fitq_unrotate_plain8_rdna2(
+    u8: torch.Tensor,
+    s_row: torch.Tensor,
+    sign_in: torch.Tensor,
+    rot_in: int,
+    out_signs: torch.Tensor,
+    rot_out: int,
+    out_f16: torch.Tensor,
+) -> None:
+    """Unrotate FITQ plain8 weight matrix into fp16."""
+    torch.ops._rocm_C.fitq_unrotate_plain8_rdna2(
+        u8, s_row, sign_in, rot_in, out_signs, rot_out, out_f16
+    )
+
+
+def fitq_moe_transform_i8_rdna2(
+    x: torch.Tensor,
+    sign_in: torch.Tensor,
+    rot_in: int,
+    out_i8: torch.Tensor,
+    out_sc: torch.Tensor,
+    out_sum: torch.Tensor,
+) -> None:
+    """Apply FITQ Hadamard input rotation and symmetric per-token INT8 quant."""
+    torch.ops._rocm_C.fitq_moe_transform_i8_rdna2(
+        x, sign_in, rot_in, out_i8, out_sc, out_sum
+    )
+
+
+def fitq_moe_swiglu_transform_i8_rdna2(
+    gu_f16: torch.Tensor,
+    local_eids: torch.Tensor,
+    w13_out_signs: torch.Tensor,
+    w13_rot_out: int,
+    w2_sign_in: torch.Tensor,
+    w2_rot_in: int,
+    out_i8: torch.Tensor,
+    out_sc: torch.Tensor,
+    out_sum: torch.Tensor,
+) -> None:
+    """Fused w13 output unrotation + SwiGLU + w2 input rotation/INT8 quant."""
+    torch.ops._rocm_C.fitq_moe_swiglu_transform_i8_rdna2(
+        gu_f16,
+        local_eids,
+        w13_out_signs,
+        w13_rot_out,
+        w2_sign_in,
+        w2_rot_in,
+        out_i8,
+        out_sc,
+        out_sum,
+    )
+
+
+def fitq_moe_gemm_a8_rdna2(
+    x_i8: torch.Tensor,
+    x_sc: torch.Tensor,
+    x_sum: torch.Tensor,
+    x_src_div: int,
+    sorted_ids: torch.Tensor,
+    expert_ids: torch.Tensor,
+    ntpp: torch.Tensor,
+    w: dict[str, Any],
+    block_size_m: int,
+    n: int,
+    k: int,
+    out: torch.Tensor,
+) -> None:
+    """Single-launch zero-LDS FITQ A8 sdot4 decode GEMM."""
+    torch.ops._rocm_C.fitq_moe_gemm_a8_rdna2(
+        x_i8,
+        x_sc,
+        x_sum,
+        x_src_div,
+        sorted_ids,
+        expert_ids,
+        ntpp,
+        w["streams"],
+        w["expert_off"],
+        w["expert_code"],
+        w["eff_scale"],
+        out,
+        block_size_m,
+        n,
+        k,
+    )
+
+
+def fitq_moe_prefill_a8_rdna2(
+    x_i8: torch.Tensor,
+    x_sc: torch.Tensor,
+    x_sum: torch.Tensor,
+    x_src_div: int,
+    sorted_ids: torch.Tensor,
+    cta_info: torch.Tensor,
+    w: dict[str, Any],
+    n: int,
+    k: int,
+    out: torch.Tensor,
+) -> None:
+    """Tiled LDS FITQ A8 sdot4 prefill GEMM."""
+    torch.ops._rocm_C.fitq_moe_prefill_a8_rdna2(
+        x_i8,
+        x_sc,
+        x_sum,
+        x_src_div,
+        sorted_ids,
+        cta_info,
+        w["streams"],
+        w["expert_off"],
+        w["expert_code"],
+        w["eff_scale"],
+        out,
+        n,
+        k,
+    )
+
+
+def fitq_moe_unrot_reduce_rdna2(
+    rows: torch.Tensor,
+    local_eids: torch.Tensor,
+    topk_w: torch.Tensor,
+    w2_out_signs: torch.Tensor,
+    w2_rot_out: int,
+    out: torch.Tensor,
+) -> None:
+    """Fused w2 output unrotation and top-k weighted reduction."""
+    torch.ops._rocm_C.fitq_moe_unrot_reduce_rdna2(
+        rows, local_eids, topk_w, w2_out_signs, w2_rot_out, out
+    )
+
+
+def fitq_map_eids_rdna2(
+    topk_ids: torch.Tensor,
+    expert_map: torch.Tensor,
+    out_local_eids: torch.Tensor,
+) -> None:
+    """Map global topk expert IDs to local EP IDs on GPU in one launch."""
+    torch.ops._rocm_C.fitq_map_eids_rdna2(topk_ids, expert_map, out_local_eids)
+
+
+def fitq_moe_decode_splitk_a8_rdna2(
+    x_i8: torch.Tensor,
+    x_sc: torch.Tensor,
+    x_sum: torch.Tensor,
+    x_src_div: int,
+    local_eids: torch.Tensor,
+    w: dict[str, Any],
+    n: int,
+    k: int,
+    out: torch.Tensor,
+) -> None:
+    """Direct-pair Split-K=4 FITQ A8 sdot4 decode GEMM (no moe_align)."""
+    torch.ops._rocm_C.fitq_moe_decode_splitk_a8_rdna2(
+        x_i8,
+        x_sc,
+        x_sum,
+        x_src_div,
+        local_eids,
+        w["streams"],
+        w["expert_off"],
+        w["expert_code"],
+        w["eff_scale"],
+        out,
+        n,
+        k,
+    )
+
+
+if hasattr(torch.ops, "_rocm_C"):
+    for _fitq_op in (
+        "fitq_decode_tiles_rdna2",
+        "fitq_unrotate_plain8_rdna2",
+        "fitq_moe_transform_i8_rdna2",
+        "fitq_moe_swiglu_transform_i8_rdna2",
+        "fitq_moe_gemm_a8_rdna2",
+        "fitq_moe_prefill_a8_rdna2",
+        "fitq_moe_unrot_reduce_rdna2",
+        "fitq_map_eids_rdna2",
+        "fitq_moe_decode_splitk_a8_rdna2",
+    ):
+        if hasattr(torch.ops._rocm_C, _fitq_op):
+
+            @register_fake(f"_rocm_C::{_fitq_op}")
+            def _fitq_fake(*args) -> None:
+                return
+
+
+if hasattr(torch.ops, "_rocm_C") and hasattr(
     torch.ops._rocm_C, "rdna_hint_flex_dense_gemm_rdna2"
 ):
 
@@ -1801,6 +2521,7 @@ if hasattr(torch.ops, "_rocm_C") and hasattr(torch.ops._rocm_C, "gemm_w8a8_i8_rd
         design: int = -1,
         w_colsum: torch.Tensor | None = None,
         asym: bool = False,
+        shift: torch.Tensor | None = None,
     ) -> torch.Tensor:
         return x.new_empty((x.shape[0], w_i8.shape[0]))
 
@@ -1819,6 +2540,9 @@ if hasattr(torch.ops, "_rocm_C") and hasattr(
         hc_count: int,
         w_colsum: torch.Tensor | None = None,
         asym: bool = False,
+        shift: torch.Tensor | None = None,
+        bias: torch.Tensor | None = None,
+        rot: int = 0,
     ) -> torch.Tensor:
         return xn.new_empty((dai.shape[0], xn.shape[1] // hc_count))
 
@@ -5293,6 +6017,17 @@ def gemv_f16_rdna2(
     return torch.ops._rocm_C.gemv_f16_rdna2(x, w, bias)
 
 
+def gemv_f32acc_rdna2(
+    x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None, out_fp32: bool
+) -> torch.Tensor:
+    """gfx10x bf16/fp16 skinny GEMM, M <= 8: x[M,K] . w[N,K]^T (+bias).
+
+    fp32 FMA in a fixed order: bit-identical run to run and independent of M.
+    Output in x's dtype, or fp32 with ``out_fp32`` (MoE router logits).
+    """
+    return torch.ops._rocm_C.gemv_f32acc_rdna2(x, w, bias, out_fp32)
+
+
 def gemv_i8_rdna2(
     x: torch.Tensor,
     w: torch.Tensor,
@@ -5311,10 +6046,11 @@ def gemm_w8a8_i8_rdna2(
     design: int = -1,
     w_colsum: torch.Tensor | None = None,
     asym: bool = False,
+    shift: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """gfx1030 native W8A8 sdot4 dense prefill GEMM (per-channel int8 w)."""
     return torch.ops._rocm_C.gemm_w8a8_i8_rdna2(
-        x, w_i8, w_scale, bias, design, w_colsum, asym
+        x, w_i8, w_scale, bias, design, w_colsum, asym, shift
     )
 
 
@@ -5327,10 +6063,23 @@ def rdna_hc_up_gate_mix_prefill_i8(
     hc_count: int,
     w_colsum: torch.Tensor | None = None,
     asym: bool = False,
+    shift: torch.Tensor | None = None,
+    bias: torch.Tensor | None = None,
+    rot: int = 0,
 ) -> torch.Tensor:
     """gfx1030 native W8A8 sdot4 HC up-GEMM + sigmoid + gated mean."""
     return torch.ops._rocm_C.rdna_hc_up_gate_mix_prefill_i8(
-        dai, w_up_i8, w_up_scale, xn, lora_rank, hc_count, w_colsum, asym
+        dai,
+        w_up_i8,
+        w_up_scale,
+        xn,
+        lora_rank,
+        hc_count,
+        w_colsum,
+        asym,
+        shift,
+        bias,
+        rot,
     )
 
 
@@ -7959,5 +8708,740 @@ if hasattr(torch.ops, "_rocm_C") and hasattr(torch.ops._rocm_C, "inkling2_glue_s
             log_beta: torch.Tensor,
             adaptive: torch.Tensor,
             stats_scratch: torch.Tensor,
+        ) -> None:
+            return
+
+
+# ── HYV4-Flash RDNA2 (gfx1030) wrappers & fake-tensor shapes ────────────────
+
+
+def sigmoid_gate_mul_rdna2(x: torch.Tensor, gate: torch.Tensor) -> torch.Tensor:
+    return torch.ops._rocm_C.sigmoid_gate_mul_rdna2(x, gate)
+
+
+def hy4_linear_f32_rdna2(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    return torch.ops._rocm_C.hy4_linear_f32_rdna2(x, weight)
+
+
+def hy4_mla_bmm_f16_rdna2(a: torch.Tensor, b: torch.Tensor, out: torch.Tensor) -> None:
+    torch.ops._rocm_C.hy4_mla_bmm_f16_rdna2(a, b, out)
+
+
+def gather_lookback_rdna2(
+    lookback: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    positions: torch.Tensor,
+    all_token_ids: torch.Tensor,
+    num_reqs: int,
+) -> None:
+    torch.ops._rocm_C.gather_lookback_rdna2(
+        lookback, idx_mapping, query_start_loc, positions, all_token_ids, num_reqs
+    )
+
+
+def hy4_ihc_post_rdna2(
+    x: torch.Tensor, residual: torch.Tensor, post: torch.Tensor
+) -> torch.Tensor:
+    return torch.ops._rocm_C.hy4_ihc_post_rdna2(x, residual, post)
+
+
+def hy4_ihc_boundary_rdna2(
+    residual: torch.Tensor,
+    prev_x: torch.Tensor,
+    prev_post: torch.Tensor,
+    fn: torch.Tensor,
+    hc_scale: torch.Tensor,
+    hc_base: torch.Tensor,
+    rms_w: torch.Tensor,
+    rms_eps: float,
+    hc_eps: float,
+    hc_magnitude: float,
+) -> list[torch.Tensor]:
+    return torch.ops._rocm_C.hy4_ihc_boundary_rdna2(
+        residual,
+        prev_x,
+        prev_post,
+        fn,
+        hc_scale,
+        hc_base,
+        rms_w,
+        rms_eps,
+        hc_eps,
+        hc_magnitude,
+    )
+
+
+def hy4_ihc_head_rdna2(
+    x: torch.Tensor,
+    fn: torch.Tensor,
+    hc_scale: torch.Tensor,
+    hc_base: torch.Tensor,
+    rms_eps: float,
+    hc_eps: float,
+) -> torch.Tensor:
+    return torch.ops._rocm_C.hy4_ihc_head_rdna2(
+        x, fn, hc_scale, hc_base, rms_eps, hc_eps
+    )
+
+
+def engram_hash_ids_rdna2(
+    input_ids: torch.Tensor,
+    token_map: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    seq_lens: torch.Tensor,
+    lookback_token_ids: torch.Tensor,
+    multipliers: torch.Tensor,
+    primes: torch.Tensor,
+    offsets: torch.Tensor,
+    visual_ids: torch.Tensor,
+    num_actual_tokens: int,
+    pad_id: int,
+    layout_pad_token_id: int,
+    dead_id: int,
+) -> torch.Tensor:
+    return torch.ops._rocm_C.engram_hash_ids_rdna2(
+        input_ids,
+        token_map,
+        query_start_loc,
+        seq_lens,
+        lookback_token_ids,
+        multipliers,
+        primes,
+        offsets,
+        visual_ids,
+        num_actual_tokens,
+        pad_id,
+        layout_pad_token_id,
+        dead_id,
+    )
+
+
+def engram_uva_lookup_dequant_norm_rdna2(
+    weight_uva: torch.Tensor,
+    scale_uva: torch.Tensor | None,
+    hashes: torch.Tensor,
+    head_start: int,
+    head_end: int,
+    vocab_start: int,
+    gamma: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    return torch.ops._rocm_C.engram_uva_lookup_dequant_norm_rdna2(
+        weight_uva, scale_uva, hashes, head_start, head_end, vocab_start, gamma, eps
+    )
+
+
+def engram_gated_update_rdna2(
+    hidden: torch.Tensor,
+    proj: torch.Tensor,
+    hashes: torch.Tensor,
+    key_norm: torch.Tensor,
+    query_norm: torch.Tensor,
+    pre_gamma: torch.Tensor,
+    hc_scales: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    return torch.ops._rocm_C.engram_gated_update_rdna2(
+        hidden, proj, hashes, key_norm, query_norm, pre_gamma, hc_scales, eps
+    )
+
+
+def indexpool_prepare_groups_rdna2(
+    keys: torch.Tensor,
+    positions: torch.Tensor,
+    tail: torch.Tensor,
+    tail_table: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    seq_lens: torch.Tensor,
+    num_actual_tokens: int,
+    ratio: int,
+) -> tuple[
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+    torch.Tensor,
+]:
+    return torch.ops._rocm_C.indexpool_prepare_groups_rdna2(
+        keys,
+        positions,
+        tail,
+        tail_table,
+        query_start_loc,
+        seq_lens,
+        num_actual_tokens,
+        ratio,
+    )
+
+
+def indexpool_write_tails_rdna2(
+    keys: torch.Tensor,
+    positions: torch.Tensor,
+    tail: torch.Tensor,
+    tail_table: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    seq_lens: torch.Tensor,
+) -> None:
+    torch.ops._rocm_C.indexpool_write_tails_rdna2(
+        keys, positions, tail, tail_table, query_start_loc, seq_lens
+    )
+
+
+def indexpool_quantize_query_rdna2(
+    query: torch.Tensor,
+    head_weights: torch.Tensor,
+    positions: torch.Tensor,
+    inv_freq: torch.Tensor,
+    padded_heads: int,
+    three: bool,
+    interleaved: bool,
+    s0: int,
+    s1: int,
+    s2: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    return torch.ops._rocm_C.indexpool_quantize_query_rdna2(
+        query,
+        head_weights,
+        positions,
+        inv_freq,
+        padded_heads,
+        three,
+        interleaved,
+        s0,
+        s1,
+        s2,
+    )
+
+
+def indexpool_pool_quantize_write_rdna2(
+    values: torch.Tensor,
+    gates: torch.Tensor,
+    ape: torch.Tensor,
+    norm_w: torch.Tensor,
+    eps: float,
+    group_positions: torch.Tensor,
+    inv_freq: torch.Tensor,
+    cache: torch.Tensor,
+    table: torch.Tensor,
+    owners: torch.Tensor,
+    groups: torch.Tensor,
+    active: torch.Tensor,
+    mx_scales: bool,
+    three: bool,
+    interleaved: bool,
+    s0: int,
+    s1: int,
+    s2: int,
+) -> None:
+    torch.ops._rocm_C.indexpool_pool_quantize_write_rdna2(
+        values,
+        gates,
+        ape,
+        norm_w,
+        eps,
+        group_positions,
+        inv_freq,
+        cache,
+        table,
+        owners,
+        groups,
+        active,
+        mx_scales,
+        three,
+        interleaved,
+        s0,
+        s1,
+        s2,
+    )
+
+
+def indexpool_expand_groups_rdna2(
+    logits: torch.Tensor,
+    upper: torch.Tensor,
+    budget: int,
+    logical: torch.Tensor,
+    active: torch.Tensor,
+    ratio: int,
+    out: torch.Tensor,
+) -> None:
+    torch.ops._rocm_C.indexpool_expand_groups_rdna2(
+        logits, upper, budget, logical, active, ratio, out
+    )
+
+
+def sparse_mla_fp16_rdna2(
+    q_nope: torch.Tensor,
+    q_pe: torch.Tensor,
+    kv_cache: torch.Tensor,
+    block_table: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    seq_lens: torch.Tensor,
+    topk_indices: torch.Tensor | None,
+    attn_sink: torch.Tensor,
+    sm_scale: float,
+    sliding_window: int,
+    num_actual_tokens: int,
+) -> torch.Tensor:
+    return torch.ops._rocm_C.sparse_mla_fp16_rdna2(
+        q_nope,
+        q_pe,
+        kv_cache,
+        block_table,
+        query_start_loc,
+        seq_lens,
+        topk_indices,
+        attn_sink,
+        sm_scale,
+        sliding_window,
+        num_actual_tokens,
+    )
+
+
+def dfly_prepare_inputs_rdna2(
+    input_ids: torch.Tensor,
+    positions: torch.Tensor,
+    is_padding: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    seq_lens: torch.Tensor,
+    active: torch.Tensor,
+    source_rows: torch.Tensor,
+    anchors: torch.Tensor,
+    target_hidden_out: torch.Tensor,
+    mrope_positions: torch.Tensor | None,
+    draft_idx_mapping: torch.Tensor,
+    out_temperature: torch.Tensor,
+    out_seeds: torch.Tensor,
+    target_query_start_loc: torch.Tensor,
+    target_positions: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    num_sampled: torch.Tensor,
+    num_rejected: torch.Tensor,
+    last_sampled: torch.Tensor,
+    target_hidden: torch.Tensor,
+    mrope_delta: torch.Tensor | None,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    max_model_len: torch.Tensor,
+    mask_token_id: int,
+    query_width: int,
+    num_reqs: int,
+    padded_batch: int,
+) -> None:
+    torch.ops._rocm_C.dfly_prepare_inputs_rdna2(
+        input_ids,
+        positions,
+        is_padding,
+        query_start_loc,
+        seq_lens,
+        active,
+        source_rows,
+        anchors,
+        target_hidden_out,
+        mrope_positions,
+        draft_idx_mapping,
+        out_temperature,
+        out_seeds,
+        target_query_start_loc,
+        target_positions,
+        idx_mapping,
+        num_sampled,
+        num_rejected,
+        last_sampled,
+        target_hidden,
+        mrope_delta,
+        temperature,
+        seeds,
+        max_model_len,
+        mask_token_id,
+        query_width,
+        num_reqs,
+        padded_batch,
+    )
+
+
+def dfly_write_query_slots_rdna2(
+    slot_mapping: torch.Tensor,
+    positions: torch.Tensor,
+    active: torch.Tensor,
+    block_table: torch.Tensor,
+    block_size: int,
+    max_model_len: torch.Tensor,
+    query_width: int,
+    padded_batch: int,
+    pad_slot_id: int,
+) -> None:
+    torch.ops._rocm_C.dfly_write_query_slots_rdna2(
+        slot_mapping,
+        positions,
+        active,
+        block_table,
+        block_size,
+        max_model_len,
+        query_width,
+        padded_batch,
+        pad_slot_id,
+    )
+
+
+def dfly_build_reuse_indices_rdna2(
+    out: torch.Tensor,
+    snapshots: torch.Tensor,
+    layer_snapshot_slots: torch.Tensor,
+    active: torch.Tensor,
+    source_rows: torch.Tensor,
+    anchors: torch.Tensor,
+    target_topk: int,
+    local_window: int,
+    query_width: int,
+    padded_batch: int,
+) -> None:
+    torch.ops._rocm_C.dfly_build_reuse_indices_rdna2(
+        out,
+        snapshots,
+        layer_snapshot_slots,
+        active,
+        source_rows,
+        anchors,
+        target_topk,
+        local_window,
+        query_width,
+        padded_batch,
+    )
+
+
+if current_platform.is_rocm() and hasattr(torch.ops, "_rocm_C"):
+    if hasattr(torch.ops._rocm_C, "sigmoid_gate_mul_rdna2"):
+
+        @register_fake("_rocm_C::sigmoid_gate_mul_rdna2")
+        def _sigmoid_gate_mul_rdna2_fake(
+            x: torch.Tensor, gate: torch.Tensor
+        ) -> torch.Tensor:
+            return torch.empty_like(x)
+
+    if hasattr(torch.ops._rocm_C, "hy4_linear_f32_rdna2"):
+
+        @register_fake("_rocm_C::hy4_linear_f32_rdna2")
+        def _hy4_linear_f32_rdna2_fake(
+            x: torch.Tensor, weight: torch.Tensor
+        ) -> torch.Tensor:
+            return x.new_empty((x.shape[0], weight.shape[0]), dtype=torch.float32)
+
+    if hasattr(torch.ops._rocm_C, "hy4_mla_bmm_f16_rdna2"):
+
+        @register_fake("_rocm_C::hy4_mla_bmm_f16_rdna2")
+        def _hy4_mla_bmm_f16_rdna2_fake(
+            a: torch.Tensor, b: torch.Tensor, out: torch.Tensor
+        ) -> None:
+            return
+
+    if hasattr(torch.ops._rocm_C, "gather_lookback_rdna2"):
+
+        @register_fake("_rocm_C::gather_lookback_rdna2")
+        def _gather_lookback_rdna2_fake(
+            lookback: torch.Tensor,
+            idx_mapping: torch.Tensor,
+            query_start_loc: torch.Tensor,
+            positions: torch.Tensor,
+            all_token_ids: torch.Tensor,
+            num_reqs: int,
+        ) -> None:
+            return
+
+    if hasattr(torch.ops._rocm_C, "hy4_ihc_post_rdna2"):
+
+        @register_fake("_rocm_C::hy4_ihc_post_rdna2")
+        def _hy4_ihc_post_rdna2_fake(
+            x: torch.Tensor, residual: torch.Tensor, post: torch.Tensor
+        ) -> torch.Tensor:
+            return torch.empty_like(residual)
+
+    if hasattr(torch.ops._rocm_C, "hy4_ihc_boundary_rdna2"):
+
+        @register_fake("_rocm_C::hy4_ihc_boundary_rdna2")
+        def _hy4_ihc_boundary_rdna2_fake(
+            residual: torch.Tensor,
+            prev_x: torch.Tensor,
+            prev_post: torch.Tensor,
+            fn: torch.Tensor,
+            hc_scale: torch.Tensor,
+            hc_base: torch.Tensor,
+            rms_w: torch.Tensor,
+            rms_eps: float,
+            hc_eps: float,
+            hc_magnitude: float,
+        ) -> list[torch.Tensor]:
+            t, h = residual.shape[0], residual.shape[2]
+            return [
+                torch.empty_like(residual),
+                residual.new_empty((t, h)),
+                residual.new_empty((t, residual.shape[1]), dtype=torch.float32),
+            ]
+
+    if hasattr(torch.ops._rocm_C, "hy4_ihc_head_rdna2"):
+
+        @register_fake("_rocm_C::hy4_ihc_head_rdna2")
+        def _hy4_ihc_head_rdna2_fake(
+            x: torch.Tensor,
+            fn: torch.Tensor,
+            hc_scale: torch.Tensor,
+            hc_base: torch.Tensor,
+            rms_eps: float,
+            hc_eps: float,
+        ) -> torch.Tensor:
+            return x.new_empty((x.shape[0], x.shape[2]))
+
+    if hasattr(torch.ops._rocm_C, "engram_hash_ids_rdna2"):
+
+        @register_fake("_rocm_C::engram_hash_ids_rdna2")
+        def _engram_hash_ids_rdna2_fake(
+            input_ids: torch.Tensor,
+            token_map: torch.Tensor,
+            query_start_loc: torch.Tensor,
+            seq_lens: torch.Tensor,
+            lookback_token_ids: torch.Tensor,
+            multipliers: torch.Tensor,
+            primes: torch.Tensor,
+            offsets: torch.Tensor,
+            visual_ids: torch.Tensor,
+            num_actual_tokens: int,
+            pad_id: int,
+            layout_pad_token_id: int,
+            dead_id: int,
+        ) -> torch.Tensor:
+            return input_ids.new_empty(
+                (multipliers.shape[0], input_ids.shape[0], offsets.shape[1]),
+                dtype=torch.int32,
+            )
+
+    if hasattr(torch.ops._rocm_C, "engram_uva_lookup_dequant_norm_rdna2"):
+
+        @register_fake("_rocm_C::engram_uva_lookup_dequant_norm_rdna2")
+        def _engram_uva_lookup_dequant_norm_rdna2_fake(
+            weight_uva: torch.Tensor,
+            scale_uva: torch.Tensor | None,
+            hashes: torch.Tensor,
+            head_start: int,
+            head_end: int,
+            vocab_start: int,
+            gamma: torch.Tensor,
+            eps: float,
+        ) -> torch.Tensor:
+            local_cols = head_end - head_start
+            return gamma.new_empty((hashes.shape[0], local_cols * weight_uva.shape[1]))
+
+    if hasattr(torch.ops._rocm_C, "engram_gated_update_rdna2"):
+
+        @register_fake("_rocm_C::engram_gated_update_rdna2")
+        def _engram_gated_update_rdna2_fake(
+            hidden: torch.Tensor,
+            proj: torch.Tensor,
+            hashes: torch.Tensor,
+            key_norm: torch.Tensor,
+            query_norm: torch.Tensor,
+            pre_gamma: torch.Tensor,
+            hc_scales: torch.Tensor,
+            eps: float,
+        ) -> torch.Tensor:
+            return torch.empty_like(hidden)
+
+    if hasattr(torch.ops._rocm_C, "indexpool_prepare_groups_rdna2"):
+
+        @register_fake("_rocm_C::indexpool_prepare_groups_rdna2")
+        def _indexpool_prepare_groups_rdna2_fake(
+            keys: torch.Tensor,
+            positions: torch.Tensor,
+            tail: torch.Tensor,
+            tail_table: torch.Tensor,
+            query_start_loc: torch.Tensor,
+            seq_lens: torch.Tensor,
+            num_actual_tokens: int,
+            ratio: int,
+        ) -> tuple[
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+        ]:
+            batch = seq_lens.shape[0]
+            slots = (num_actual_tokens + batch * (ratio - 1)) // ratio
+            gpos_shape = (3, slots) if positions.ndim == 2 else (slots,)
+            return (
+                keys.new_empty((slots, ratio, 128)),
+                keys.new_empty(gpos_shape, dtype=torch.int64),
+                keys.new_empty((slots,), dtype=torch.int32),
+                keys.new_empty((slots,), dtype=torch.int64),
+                keys.new_empty((slots,), dtype=torch.bool),
+                keys.new_empty((num_actual_tokens,), dtype=torch.int64),
+                keys.new_empty((num_actual_tokens,), dtype=torch.int64),
+                keys.new_empty((num_actual_tokens,), dtype=torch.int32),
+                keys.new_empty((num_actual_tokens,), dtype=torch.bool),
+            )
+
+    if hasattr(torch.ops._rocm_C, "indexpool_write_tails_rdna2"):
+
+        @register_fake("_rocm_C::indexpool_write_tails_rdna2")
+        def _indexpool_write_tails_rdna2_fake(
+            keys: torch.Tensor,
+            positions: torch.Tensor,
+            tail: torch.Tensor,
+            tail_table: torch.Tensor,
+            query_start_loc: torch.Tensor,
+            seq_lens: torch.Tensor,
+        ) -> None:
+            return
+
+    if hasattr(torch.ops._rocm_C, "indexpool_quantize_query_rdna2"):
+
+        @register_fake("_rocm_C::indexpool_quantize_query_rdna2")
+        def _indexpool_quantize_query_rdna2_fake(
+            query: torch.Tensor,
+            head_weights: torch.Tensor,
+            positions: torch.Tensor,
+            inv_freq: torch.Tensor,
+            padded_heads: int,
+            three: bool,
+            interleaved: bool,
+            s0: int,
+            s1: int,
+            s2: int,
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            t = query.shape[0]
+            return (
+                query.new_empty((t, padded_heads, 128), dtype=torch.uint8),
+                query.new_empty((t, padded_heads), dtype=torch.float32),
+            )
+
+    if hasattr(torch.ops._rocm_C, "indexpool_pool_quantize_write_rdna2"):
+
+        @register_fake("_rocm_C::indexpool_pool_quantize_write_rdna2")
+        def _indexpool_pool_quantize_write_rdna2_fake(
+            values: torch.Tensor,
+            gates: torch.Tensor,
+            ape: torch.Tensor,
+            norm_w: torch.Tensor,
+            eps: float,
+            group_positions: torch.Tensor,
+            inv_freq: torch.Tensor,
+            cache: torch.Tensor,
+            table: torch.Tensor,
+            owners: torch.Tensor,
+            groups: torch.Tensor,
+            active: torch.Tensor,
+            mx_scales: bool,
+            three: bool,
+            interleaved: bool,
+            s0: int,
+            s1: int,
+            s2: int,
+        ) -> None:
+            return
+
+    if hasattr(torch.ops._rocm_C, "indexpool_expand_groups_rdna2"):
+
+        @register_fake("_rocm_C::indexpool_expand_groups_rdna2")
+        def _indexpool_expand_groups_rdna2_fake(
+            logits: torch.Tensor,
+            upper: torch.Tensor,
+            budget: int,
+            logical: torch.Tensor,
+            active: torch.Tensor,
+            ratio: int,
+            out: torch.Tensor,
+        ) -> None:
+            return
+
+    if hasattr(torch.ops._rocm_C, "sparse_mla_fp16_rdna2"):
+
+        @register_fake("_rocm_C::sparse_mla_fp16_rdna2")
+        def _sparse_mla_fp16_rdna2_fake(
+            q_nope: torch.Tensor,
+            q_pe: torch.Tensor,
+            kv_cache: torch.Tensor,
+            block_table: torch.Tensor,
+            query_start_loc: torch.Tensor,
+            seq_lens: torch.Tensor,
+            topk_indices: torch.Tensor | None,
+            attn_sink: torch.Tensor,
+            sm_scale: float,
+            sliding_window: int,
+            num_actual_tokens: int,
+        ) -> torch.Tensor:
+            return torch.empty_like(q_nope)
+
+    if hasattr(torch.ops._rocm_C, "dfly_prepare_inputs_rdna2"):
+
+        @register_fake("_rocm_C::dfly_prepare_inputs_rdna2")
+        def _dfly_prepare_inputs_rdna2_fake(
+            input_ids: torch.Tensor,
+            positions: torch.Tensor,
+            is_padding: torch.Tensor,
+            query_start_loc: torch.Tensor,
+            seq_lens: torch.Tensor,
+            active: torch.Tensor,
+            source_rows: torch.Tensor,
+            anchors: torch.Tensor,
+            target_hidden_out: torch.Tensor,
+            mrope_positions: torch.Tensor | None,
+            draft_idx_mapping: torch.Tensor,
+            out_temperature: torch.Tensor,
+            out_seeds: torch.Tensor,
+            target_query_start_loc: torch.Tensor,
+            target_positions: torch.Tensor,
+            idx_mapping: torch.Tensor,
+            num_sampled: torch.Tensor,
+            num_rejected: torch.Tensor,
+            last_sampled: torch.Tensor,
+            target_hidden: torch.Tensor,
+            mrope_delta: torch.Tensor | None,
+            temperature: torch.Tensor,
+            seeds: torch.Tensor,
+            max_model_len: torch.Tensor,
+            mask_token_id: int,
+            query_width: int,
+            num_reqs: int,
+            padded_batch: int,
+        ) -> None:
+            return
+
+    if hasattr(torch.ops._rocm_C, "dfly_write_query_slots_rdna2"):
+
+        @register_fake("_rocm_C::dfly_write_query_slots_rdna2")
+        def _dfly_write_query_slots_rdna2_fake(
+            slot_mapping: torch.Tensor,
+            positions: torch.Tensor,
+            active: torch.Tensor,
+            block_table: torch.Tensor,
+            block_size: int,
+            max_model_len: torch.Tensor,
+            query_width: int,
+            padded_batch: int,
+            pad_slot_id: int,
+        ) -> None:
+            return
+
+    if hasattr(torch.ops._rocm_C, "dfly_build_reuse_indices_rdna2"):
+
+        @register_fake("_rocm_C::dfly_build_reuse_indices_rdna2")
+        def _dfly_build_reuse_indices_rdna2_fake(
+            out: torch.Tensor,
+            snapshots: torch.Tensor,
+            layer_snapshot_slots: torch.Tensor,
+            active: torch.Tensor,
+            source_rows: torch.Tensor,
+            anchors: torch.Tensor,
+            target_topk: int,
+            local_window: int,
+            query_width: int,
+            padded_batch: int,
         ) -> None:
             return
