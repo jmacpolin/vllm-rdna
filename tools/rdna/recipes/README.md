@@ -102,6 +102,7 @@ port on purpose: only one runs on a given set of cards at a time.
 | `inkling2-mini-tp1-offload` | Inkling-2-Mini | 1 x 1 | 1 | 18221 | 65536 | 8 | none (`DSPARK=1` optional) | sources `inkling2-mini-tp1`; TP=1 MoE expert offload (`EXPERT_SLOTS=48`, 16 GiB & 32 GiB unified; `MAXLEN=450000` on 32 GiB) |
 | `inkling2-mini-tp2` | Inkling-2-Mini | 2 x 1 | 2 | 18222 | 760000 | 8 | DSpark, 7 drafted, 2 verified (`b<=2`), off at `b>=3` | one-shot HIP all-reduce, `MAXBAT=1024`; `ADAPTIVE=1` (`720000`) / `DRAFT_VOCAB`, `DSPARK=0` for 1M ctx |
 | `inkling2-mini-tp4` | Inkling-2-Mini | 4 x 1 | 4 | 18223 | 1048576 | 8 | DSpark, 7 drafted, 2 verified (`b<=2`), off at `b>=3` | one-shot HIP all-reduce, 4096-tok prefill, full 1M ctx fits; `ADAPTIVE=1` / `DRAFT_VOCAB` / `DSPARK=0` |
+| `qwen4-35b-tp4` | Qwen4-35B-A3B BF16 (text only; bring-up, not yet booted) | 4 x 1 (EP4) | 4 | 18320 | 262144 | 8 | none | sources `flashnext-mtp0`; `qwen4_moe` read as Qwen4Exp (`vllm/transformers_utils/qwen4_moe_alias.py`), `PLE=bf16`, `language-model-only`, the checkpoint's `tokenizer-compat/` |
 
 The three `flashnext-pp3*`, `flashnext-tp4pp2-mtp2` and `flashnext-tp8-mtp2`
 recipes assume cards of 29.98 GiB (V620). The two recipes with `PCI_BUSES` carry
