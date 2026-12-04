@@ -37,6 +37,7 @@ requires_gguf_plugin = pytest.mark.skipif(
 HF_TEMPLATE_CONFIG = Path(__file__).parent / "fixtures/qwen4exp_hf_config.json"
 GEOMETRY = {
     0: (1, 4),
+    1: (1, 2),
     7: (32, 24),
     8: (32, 34),
     12: (256, 144),
@@ -131,9 +132,56 @@ def _encode_q8_0(t: torch.Tensor) -> bytes:
     return quants.quantize(arr, 8).tobytes()
 
 
+# unsloth's later qwen4exp GGUFs (e.g. Qwen4-35B-A3B) store these layer tensors
+# as one, concatenated along the output rows.
+UNSLOTH_MERGED = {
+    "attn_qkv_gate.weight": ("attn_qkv.weight", "attn_gate.weight"),
+    "ssm_beta_alpha.weight": ("ssm_beta.weight", "ssm_alpha.weight"),
+    "hc_attn_down_inject.weight": ("hc_attn_down.weight", "hc_attn_inject.weight"),
+    "hc_ffn_down_inject.weight": ("hc_ffn_down.weight", "hc_ffn_inject.weight"),
+}
+
+
+def _as_unsloth_layout(
+    records: list[tuple[str, int, tuple[int, ...], bytes]], num_layers: int
+) -> list[tuple[str, int, tuple[int, ...], bytes]]:
+    """Merge each layer's UNSLOTH_MERGED parts (same type and width) into one
+    record; GGUF rows are contiguous, so the payload is the parts' bytes."""
+    by_name = {r[0]: r for r in records}
+    replace: dict[str, tuple[str, int, tuple[int, ...], bytes] | None] = {}
+    for merged, parts in UNSLOTH_MERGED.items():
+        for layer in range(num_layers):
+            recs = [by_name.get(f"blk.{layer}.{p}") for p in parts]
+            if not all(recs):
+                continue
+            types = {r[1] for r in recs}
+            widths = {r[2][0] for r in recs}
+            assert len(types) == 1 and len(widths) == 1, recs
+            replace[recs[0][0]] = (
+                f"blk.{layer}.{merged}",
+                recs[0][1],
+                (recs[0][2][0], sum(r[2][1] for r in recs)),
+                b"".join(r[3] for r in recs),
+            )
+            for r in recs[1:]:
+                replace[r[0]] = None
+    out = []
+    for r in records:
+        new = replace.get(r[0], r)
+        if new is not None:
+            out.append(new)
+    return out
+
+
 def _make_toy_artifact(
-    tmp_path: Path, *, mismatch_gate_up: bool = False, drop_last_dense: bool = False
+    tmp_path: Path,
+    *,
+    mismatch_gate_up: bool = False,
+    drop_last_dense: bool = False,
+    unsloth_layout: bool = False,
 ) -> tuple[Path, Path, dict[str, torch.Tensor], dict[str, bytes]]:
+    """unsloth_layout: merged layer tensors (UNSLOTH_MERGED), an F16 PLE conv,
+    and the MTP layer after the decoder layers, as unsloth's Qwen4-35B-A3B."""
     cfg = json.loads(HF_TEMPLATE_CONFIG.read_text())
     cfg.pop("quantization_config", None)
     cfg["architectures"] = ["Qwen4ExpForCausalLM"]
@@ -314,7 +362,8 @@ def _make_toy_artifact(
                 f"{pfx}.{hc_mod}.input_mix_weight_down.weight",
                 (64, 1024),
             )
-            add_f32(
+            # unsloth: one Q8_0 tensor with the down projection
+            (add_q8 if unsloth_layout else add_f32)(
                 f"{gpfx}.hc_{hc_tag}_inject.weight",
                 f"{pfx}.{hc_mod}.block_inject_weight.weight",
                 (4, 1024),
@@ -365,9 +414,11 @@ def _make_toy_artifact(
             records.append(
                 (
                     f"{gpfx}.ple_conv1d.weight",
-                    0,
+                    1 if unsloth_layout else 0,
                     (4, 1024),
-                    _encode_f32(pconv.squeeze(1)),
+                    pconv.squeeze(1).half().numpy().astype("<f2").tobytes()
+                    if unsloth_layout
+                    else _encode_f32(pconv.squeeze(1)),
                 )
             )
             add_q8(f"{gpfx}.ple_key.weight", f"{pfx}.ple.key_proj.weight", (1024, 640))
@@ -515,6 +566,21 @@ def _make_toy_artifact(
                 (f"{gpfx}.indexer.k_proj.weight", 30, (256, 64), _encode_bf16(ik))
             )
 
+    if unsloth_layout:
+        records = _as_unsloth_layout(records, 4)
+        # The MTP layer (blk.4): read by no target-model parameter.
+        records += [
+            ("blk.4.nextn.enorm.weight", 0, (256,), _encode_f32(rand((256,)))),
+            (
+                "blk.4.nextn.eh_proj.weight",
+                8,
+                (512, 256),
+                _encode_q8_0(rand((256, 512))),
+            ),
+            ("blk.4.attn_q.weight", 8, (256, 512), _encode_q8_0(rand((512, 256)))),
+            ("blk.4.ffn_down_exps.weight", 8, (256, 256, 4), bytes(256 * 4 * 8 * 34)),
+        ]
+
     if drop_last_dense:
         records.pop()
 
@@ -588,13 +654,16 @@ def test_registry_resolves_qwen4exp_gguf_loader(tmp_path):
 
 
 @requires_gguf_plugin
+@pytest.mark.parametrize("unsloth_layout", [False, True])
 def test_end_to_end_tp1_load_model_populates_every_parameter_accurately(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, unsloth_layout
 ):
     monkeypatch.delenv("VLLM_PLE_QUANT_DIR", raising=False)
     monkeypatch.delenv("VLLM_PLE_CPU_OFFLOAD", raising=False)
     _patch_cpu_qsa_noop(monkeypatch)
-    hf_dir, gguf_dir, truth, packed_truth = _make_toy_artifact(tmp_path)
+    hf_dir, gguf_dir, truth, packed_truth = _make_toy_artifact(
+        tmp_path, unsloth_layout=unsloth_layout
+    )
 
     from vllm.config import (
         CompilationConfig,
@@ -898,6 +967,72 @@ def test_tp2_sharding_partitions_merged_gdn_qkvz_and_packed_experts_correctly(tm
         )
         assert torch.equal(saved["w13_0"], exp_w13)
         assert torch.equal(saved["w2_0"], d0[:, :, r * 96 : (r + 1) * 96])
+
+
+def _dense_stream(
+    hf_dir: Path, gguf_dir: Path, truth: dict[str, torch.Tensor], **text_overrides
+) -> tuple[dict[str, torch.Tensor], set[str], set[str]]:
+    """The loader's dense weights, consumed and all GGUF tensor names (no model)."""
+    from types import SimpleNamespace
+
+    from vllm.config.load import LoadConfig
+    from vllm.model_executor.model_loader.qwen4exp_gguf_loader import (
+        Qwen4ExpGGUFModelLoader,
+    )
+
+    text = json.loads((hf_dir / "config.json").read_text())["text_config"]
+    text_config = SimpleNamespace(**{**text, **text_overrides})
+    loader = Qwen4ExpGGUFModelLoader(
+        LoadConfig(
+            load_format="qwen4exp_gguf",
+            model_loader_extra_config={"gguf_dir": str(gguf_dir)},
+        )
+    )
+    by_name = {t.name: t for t in loader._resolve_manifest().tensors}
+    # target dtypes come from the native parameters; truth has their dtypes
+    params = {
+        k: torch.nn.Parameter(torch.empty(0, dtype=v.dtype), requires_grad=False)
+        for k, v in truth.items()
+    }
+    consumed: set[str] = set()
+    got = dict(
+        loader._iter_dense_weights(
+            by_name, consumed, text_config, params, torch.float16
+        )
+    )
+    return got, consumed, set(by_name)
+
+
+@pytest.mark.parametrize("unsloth_layout", [False, True])
+def test_dense_weights_are_the_same_from_either_gguf_layout(tmp_path, unsloth_layout):
+    """Unsloth's Qwen4-35B-A3B GGUF merges four layer tensors, stores the PLE
+    conv in F16 and carries the MTP layer; the loader reads the same native
+    dense weights from it as from the older layout, and reads no MTP tensor."""
+    hf_dir, gguf_dir, truth, _ = _make_toy_artifact(
+        tmp_path, unsloth_layout=unsloth_layout
+    )
+    got, consumed, names = _dense_stream(hf_dir, gguf_dir, truth)
+    assert set(got) == set(truth)
+    for name, want in truth.items():
+        assert got[name].dtype == want.dtype, name
+        # +1/-1 norm round trips are float32-exact only to ~1e-3 at fp16
+        torch.testing.assert_close(got[name], want, rtol=0, atol=1e-3, msg=name)
+    left = {n for n in names - consumed if "_exps." not in n or n.startswith("blk.4.")}
+    assert left == {"per_layer_token_embd.weight"}
+    if unsloth_layout:
+        assert "blk.0.attn_qkv_gate.weight" in names
+        assert "blk.0.attn_qkv.weight" not in names
+        assert {n for n in names if n.startswith("blk.4.")} <= consumed
+
+
+def test_unsloth_layout_fails_closed_on_sizes_and_layers(tmp_path):
+    hf_dir, gguf_dir, truth, _ = _make_toy_artifact(tmp_path, unsloth_layout=True)
+    # a merged tensor whose rows do not add up to its parts
+    with pytest.raises(ValueError, match=r"expected 63 \+ 4 rows"):
+        _dense_stream(hf_dir, gguf_dir, truth, hc_lowrank=63)
+    # a layer past the decoder and MTP layers
+    with pytest.raises(ValueError, match="layer out of range: blk.4"):
+        _dense_stream(hf_dir, gguf_dir, truth, mtp_num_hidden_layers=0)
 
 
 @pytest.mark.parametrize(

@@ -220,6 +220,10 @@ fi
 ATTN=${ATTN:-fa}
 FEATURES=${FEATURES:-}
 REQUIRED_VARS=${REQUIRED_VARS:-}
+# GGUF checkpoints: GGUF_LOAD_FORMAT (e.g. qwen4exp_gguf) is the loader, GGUF_DIR the folder
+# of its .gguf shards; MODEL stays the HF folder with config.json and the tokenizer. The two
+# go to vLLM outside EXTRA_ARGS, so a caller's EXTRA_ARGS (an API key) does not drop them.
+GGUF_LOAD_FORMAT=${GGUF_LOAD_FORMAT:-}
 ENABLE_PREFIX_CACHING=${ENABLE_PREFIX_CACHING:-1}
 LIMIT_MM_PER_PROMPT=${LIMIT_MM_PER_PROMPT:-'{"image":1}'}
 MM_PROCESSOR_KWARGS=${MM_PROCESSOR_KWARGS:-'{"max_pixels":1605632}'}
@@ -229,6 +233,10 @@ if [[ -n $REQUIRED_VARS ]]; then
     for _rv in $REQUIRED_VARS; do
         rdna_require "$_rv"
     done
+fi
+if [[ -n $GGUF_LOAD_FORMAT ]]; then
+    rdna_require GGUF_DIR "Recipe '$rdse_recipe' reads its weights from GGUF shards: GGUF_DIR=<folder of the .gguf files>."
+    [[ $GGUF_DIR != *[\"\\]* ]] || rdna_die "GGUF_DIR must not contain a double quote or a backslash."
 fi
 [[ -n $KV ]] || rdna_die "no KV budget set; add KV=<bytes> (or KV=auto with GMEM=) to recipe '$rdse_recipe'."
 [[ $KV != auto || -n $GMEM ]] || rdna_die "KV=auto sizes the cache from free memory; set GMEM=<fraction> too."
@@ -481,6 +489,10 @@ for feat in $FEATURES; do
         *) rdna_die "unknown FEATURES token '$feat' in recipe '$rdse_recipe'." ;;
     esac
 done
+
+if [[ -n $GGUF_LOAD_FORMAT ]]; then
+    cmd+=(--load-format "$GGUF_LOAD_FORMAT" --model-loader-extra-config "{\"gguf_dir\":\"$GGUF_DIR\"}")
+fi
 
 if [[ -n ${EXTRA_ARGS:-} ]]; then
     read -r -a rdse_extra <<<"$EXTRA_ARGS"

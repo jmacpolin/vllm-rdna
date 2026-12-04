@@ -51,6 +51,81 @@ def test_factory_selects_gguf_ple_method(tmp_path):
     assert method.payload["width"] == 160
 
 
+@pytest.mark.parametrize(
+    ("ggml_type", "method_name", "block_bytes"),
+    [
+        (20, "Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod", 18),
+        (8, "Qwen4ExpPLEGGUFQ8_0EmbeddingMethod", 34),
+    ],
+)
+def test_factory_selects_the_method_for_the_tables_ggml_type(
+    tmp_path, ggml_type, method_name, block_bytes
+):
+    import vllm.models.qwen4_exp.common.gguf_ple_embedding as module
+    from vllm.models.qwen4_exp.common.ngram_embedding import Qwen4ExpPLEEmbeddingMethod
+
+    path = tmp_path / "payload.bin"
+    path.write_bytes(bytes(2 * 5 * block_bytes))
+
+    class Config:
+        def get_name(self):
+            return "gguf"
+
+        gguf_ple_payload = {
+            "path": str(path),
+            "data_offset": 0,
+            "rows": 2,
+            "width": 160,
+            "type": ggml_type,
+        }
+
+    method = Qwen4ExpPLEEmbeddingMethod.from_quant_config(Config(), "ple")
+    assert type(method) is getattr(module, method_name)
+    assert method.row_bytes == 5 * block_bytes
+
+
+def test_factory_rejects_a_table_type_with_no_method(tmp_path):
+    from vllm.models.qwen4_exp.common.ngram_embedding import Qwen4ExpPLEEmbeddingMethod
+
+    path = tmp_path / "payload.bin"
+    path.write_bytes(bytes(2 * 5 * 144))
+
+    class Config:
+        def get_name(self):
+            return "gguf"
+
+        gguf_ple_payload = {
+            "path": str(path),
+            "data_offset": 0,
+            "rows": 2,
+            "width": 256,
+            "type": 12,  # Q4_K
+        }
+
+    with pytest.raises(ValueError, match="unsupported GGUF PLE payload type 12"):
+        Qwen4ExpPLEEmbeddingMethod.from_quant_config(Config(), "ple")
+
+
+@pytest.mark.parametrize("dtype_name", ["float32", "float16", "bfloat16"])
+def test_q8_0_reference_matches_gguf_oracle(dtype_name):
+    import numpy as np
+    import torch
+    from gguf import quants
+
+    from vllm.models.qwen4_exp.common.gguf_ple_embedding import (
+        _dequantize_gguf_q8_0_rows,
+    )
+
+    values = np.random.default_rng(7).standard_normal((3, 160)).astype(np.float32)
+    raw = quants.quantize(values, 8)
+    dtype = getattr(torch, dtype_name)
+    expected = torch.from_numpy(quants.dequantize(raw, 8).copy()).reshape(3, 160)
+    got = _dequantize_gguf_q8_0_rows(
+        torch.from_numpy(raw.copy()).reshape(3, 170), 160, dtype
+    )
+    torch.testing.assert_close(got, expected.to(dtype), rtol=0, atol=0)
+
+
 def test_packed_iq4nl_lookup_matches_reference():
     import torch
 
@@ -134,7 +209,8 @@ def test_rank_local_loader_uses_only_owned_rows_and_tiny_placeholder(tmp_path):
     assert torch.count_nonzero(layer.weight[3:]) == 0
 
 
-def test_actual_native_device_embedding_cpu_forward(tmp_path):
+@pytest.mark.parametrize("fmt", ["IQ4_NL", "Q8_0"])
+def test_actual_native_device_embedding_cpu_forward(tmp_path, fmt):
     import numpy as np
     import torch
     from gguf import quants
@@ -152,24 +228,36 @@ def test_actual_native_device_embedding_cpu_forward(tmp_path):
         initialize_model_parallel,
     )
     from vllm.models.qwen4_exp.common.gguf_ple_embedding import (
-        Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod,
+        gguf_ple_embedding_method,
     )
     from vllm.models.qwen4_exp.common.ngram_embedding import Qwen4ExpPLEDeviceEmbedding
 
-    raw = np.zeros((8, 5, 18), dtype=np.uint8)
-    raw[:, :, :2] = (
-        (np.arange(1, 41, dtype=np.float32) / 1024)
-        .astype("<f2")
-        .view(np.uint8)
-        .reshape(8, 5, 2)
-    )
-    raw[:, :, 2:] = np.arange(16, dtype=np.uint8)[None, None, :] | (
-        (15 - np.arange(16, dtype=np.uint8))[None, None, :] << 4
-    )
+    if fmt == "IQ4_NL":
+        ggml_type, block_bytes = 20, 18
+        raw = np.zeros((8, 5, 18), dtype=np.uint8)
+        raw[:, :, :2] = (
+            (np.arange(1, 41, dtype=np.float32) / 1024)
+            .astype("<f2")
+            .view(np.uint8)
+            .reshape(8, 5, 2)
+        )
+        raw[:, :, 2:] = np.arange(16, dtype=np.uint8)[None, None, :] | (
+            (15 - np.arange(16, dtype=np.uint8))[None, None, :] << 4
+        )
+    else:
+        ggml_type, block_bytes = 8, 34
+        values = np.random.default_rng(3).standard_normal((8, 160)).astype(np.float32)
+        raw = quants.quantize(values, 8).reshape(8, 5, 34)
     path = tmp_path / "native.bin"
     path.write_bytes(b"head" + raw.tobytes())
-    method = Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(
-        {"path": str(path), "data_offset": 4, "rows": 8, "width": 160, "type": 20}
+    method = gguf_ple_embedding_method(
+        {
+            "path": str(path),
+            "data_offset": 4,
+            "rows": 8,
+            "width": 160,
+            "type": ggml_type,
+        }
     )
     vc = VllmConfig(
         device_config=DeviceConfig(device="cpu"),
@@ -198,7 +286,9 @@ def test_actual_native_device_embedding_cpu_forward(tmp_path):
             got = layer(torch.tensor([1, 7]))
             expected = (
                 torch.from_numpy(
-                    quants.IQ4_NL.dequantize_blocks(raw[[1, 7]].reshape(-1, 18)).copy()
+                    quants.dequantize(
+                        raw[[1, 7]].reshape(-1, block_bytes), ggml_type
+                    ).copy()
                 )
                 .reshape(2, 160)
                 .half()
@@ -235,7 +325,9 @@ def test_kernel_source_masks_padded_output_lanes():
         if isinstance(n, ast.Assign)
         and any(isinstance(t, ast.Name) and t.id == "local" for t in n.targets)
     ]
-    assert len(locals_) == 1 and ast.unparse(locals_[0].value).endswith(".to(tl.int64)")
+    # one per lookup kernel (IQ4_NL, Q8_0); each row index is 64-bit
+    assert len(locals_) == 2
+    assert all(ast.unparse(n.value).endswith(".to(tl.int64)") for n in locals_)
 
 
 def test_rejects_incompatible_explicit_dtype(tmp_path):

@@ -19,6 +19,7 @@ _SPECS = {
     "Q8_0": (32, 34),
     "IQ4_NL": (32, 18),
     "F32": (1, 4),
+    "F16": (1, 2),
     "BF16": (1, 2),
 }
 _IQ4 = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
@@ -100,13 +101,9 @@ def dequantize(
         budget_bytes < 0 or nb * width * 4 > budget_bytes
     ):
         raise ValueError("decoded payload exceeds per-call byte budget")
-    if format in ("F32", "BF16"):
-        x = (
-            raw.contiguous()
-            .view(torch.float32 if format == "F32" else torch.bfloat16)
-            .float()
-            .reshape(-1, 1)
-        )
+    if format in ("F32", "F16", "BF16"):
+        dtype = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}
+        x = raw.contiguous().view(dtype[format]).float().reshape(-1, 1)
     else:
         b = raw.reshape(nb, size)
         if format == "Q5_1":

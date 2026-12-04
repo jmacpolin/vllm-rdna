@@ -9,8 +9,13 @@ Routes:
   into FP16/FP32 parameters so existing RDNA2 HIP kernels execute unchanged.
 - Routed MoE experts: kept packed in GGML blocks (`Q4_K`/`Q5_K`/`Q5_1`/`Q8_0`)
   and loaded into ``GGUFMoEMethod`` parameters with exact TP sharding.
-- Per-layer token embeddings (PLE): kept packed as `IQ4_NL` in rank-local
-  pinned host RAM and decoded on demand via UVA.
+- Per-layer token embeddings (PLE): kept packed as `IQ4_NL` or `Q8_0` in
+  rank-local pinned host RAM and decoded on demand via UVA.
+- Newer converters store some layer tensors concatenated along their output
+  rows (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`); each is split
+  into the separate tensors of older files before its transform. The MTP
+  layer a file may carry after the decoder layers is not read: MTP drafts load
+  from ``mtp_safetensors_dir``.
 
 Fails closed on unmapped/missing tensors, mismatched gate/up quant types,
 conflicting PLE env vars, or unconfigured MTP/vision sidecar requests.
@@ -63,6 +68,7 @@ logger = init_logger(__name__)
 
 _FORMAT_BY_GGML_TYPE = {
     0: "F32",
+    1: "F16",
     7: "Q5_1",
     8: "Q8_0",
     12: "Q4_K",
@@ -72,6 +78,7 @@ _FORMAT_BY_GGML_TYPE = {
 }
 _BLOCK_GEOMETRY = {
     0: (1, 4),
+    1: (1, 2),
     7: (32, 24),
     8: (32, 34),
     12: (256, 144),
@@ -152,6 +159,34 @@ _LAYER_CHECKPOINT_NAMES = {
     "ssm_out.weight": ("linear_attn.out_proj.weight", "gdn_inverse"),
 }
 
+# Merged layer tensors and the separate tensors they concatenate, in row order.
+_MERGED_LAYER_ROLES = {
+    "attn_qkv_gate.weight": ("attn_qkv.weight", "attn_gate.weight"),
+    "ssm_beta_alpha.weight": ("ssm_beta.weight", "ssm_alpha.weight"),
+    "hc_attn_down_inject.weight": ("hc_attn_down.weight", "hc_attn_inject.weight"),
+    "hc_ffn_down_inject.weight": ("hc_ffn_down.weight", "hc_ffn_inject.weight"),
+}
+
+
+def _merged_part_rows(text_config: Any) -> dict[str, int]:
+    """Output rows of each separate tensor a merged layer tensor holds."""
+    num_k_heads = int(text_config.linear_num_key_heads)
+    num_v_heads = int(text_config.linear_num_value_heads)
+    v_rows = num_v_heads * int(text_config.linear_value_head_dim)
+    hc_rank = int(text_config.hc_lowrank)
+    hc_count = int(text_config.hc_count)
+    return {
+        "attn_qkv.weight": 2 * num_k_heads * int(text_config.linear_key_head_dim)
+        + v_rows,
+        "attn_gate.weight": v_rows,
+        "ssm_beta.weight": num_v_heads,
+        "ssm_alpha.weight": num_v_heads,
+        "hc_attn_down.weight": hc_rank,
+        "hc_attn_inject.weight": hc_count,
+        "hc_ffn_down.weight": hc_rank,
+        "hc_ffn_inject.weight": hc_count,
+    }
+
 
 class Qwen4ExpGGUFQuantConfig(QuantizationConfig):
     """Quantization config keeping dense weights native FP16 and experts/PLE packed."""
@@ -208,8 +243,8 @@ class Qwen4ExpGGUFQuantConfig(QuantizationConfig):
 def _decode_dense_gguf_tensor(
     info: TensorInfo, *, out_dtype: torch.dtype | None = None
 ) -> torch.Tensor:
-    """Bounded row-chunk decode of a 1D/2D dense GGUF tensor (`F32`/`Q8_0`/`BF16`)."""
-    if info.type not in (0, 8, 30):
+    """Bounded row-chunk decode of a 1D/2D dense GGUF tensor (F32/F16/Q8_0/BF16)."""
+    if info.type not in (0, 1, 8, 30):
         raise ValueError(
             f"dense GGUF decode refuses type {info.type} on tensor {info.name}"
         )
@@ -374,6 +409,7 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
         default_dtype: torch.dtype,
     ) -> Iterator[tuple[str, torch.Tensor]]:
         num_layers = int(text_config.num_hidden_layers)
+        num_mtp_layers = int(getattr(text_config, "mtp_num_hidden_layers", 0) or 0)
         num_k_heads = int(text_config.linear_num_key_heads)
         num_v_heads = int(text_config.linear_num_value_heads)
         head_k_dim = int(text_config.linear_key_head_dim)
@@ -382,17 +418,29 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
         full_attn_interval = int(getattr(text_config, "full_attention_interval", 4))
 
         def transform_dense(
-            source_name: str, transform: str, checkpoint_name: str
+            source_name: str,
+            transform: str,
+            checkpoint_name: str,
+            decoded: torch.Tensor | None = None,
         ) -> torch.Tensor:
-            info = by_name[source_name]
-            consumed.add(source_name)
+            """Transform one tensor: read from the GGUF, or the float32 rows of
+            a merged tensor (``decoded``) named as its separate tensor."""
+            if decoded is None:
+                info = by_name[source_name]
+                consumed.add(source_name)
             target_dtype = self._param_target_dtype(
                 checkpoint_name, params, default_dtype
             )
             if transform == "identity":
+                if decoded is not None:
+                    return decoded.to(target_dtype)
                 return _decode_dense_gguf_tensor(info, out_dtype=target_dtype)
             # Transforms that do float math decode in float32 first before casting.
-            tensor = _decode_dense_gguf_tensor(info, out_dtype=torch.float32)
+            tensor = (
+                _decode_dense_gguf_tensor(info, out_dtype=torch.float32)
+                if decoded is None
+                else decoded
+            )
             if transform == "subtract_one":
                 tensor = inverse_zero_centered_norm(tensor)
             elif transform == "reshape":
@@ -422,6 +470,8 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
 
         pending_indexer_q: dict[int, torch.Tensor] = {}
         pending_indexer_k: dict[int, torch.Tensor] = {}
+        part_rows = _merged_part_rows(text_config)
+        skipped_mtp: list[str] = []
 
         for name in by_name:
             if name in _HEAD_CHECKPOINT_NAMES or name == "per_layer_token_embd.weight":
@@ -432,7 +482,11 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
             layer_idx = int(match[1])
             role = match[2]
             if layer_idx >= num_layers:
-                raise ValueError(f"GGUF tensor layer out of range: {name}")
+                if layer_idx >= num_layers + num_mtp_layers:
+                    raise ValueError(f"GGUF tensor layer out of range: {name}")
+                consumed.add(name)
+                skipped_mtp.append(name)
+                continue
             if role in (
                 "ffn_gate_exps.weight",
                 "ffn_up_exps.weight",
@@ -462,6 +516,36 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
                     )
                     yield ckpt_name, merged
                 continue
+            if role in _MERGED_LAYER_ROLES:
+                parts = _MERGED_LAYER_ROLES[role]
+                both = [p for p in parts if f"blk.{layer_idx}.{p}" in by_name]
+                if both:
+                    raise ValueError(f"GGUF holds {name} and its part(s) {both}")
+                merged = _decode_dense_gguf_tensor(
+                    by_name[name], out_dtype=torch.float32
+                )
+                consumed.add(name)
+                sizes = [part_rows[p] for p in parts]
+                if merged.ndim != 2 or merged.shape[0] != sum(sizes):
+                    raise ValueError(
+                        f"{name} has shape {tuple(merged.shape)}; expected "
+                        f"{' + '.join(map(str, sizes))} rows ({', '.join(parts)})"
+                    )
+                for part_role, part in zip(
+                    parts, merged.split(sizes, dim=0), strict=True
+                ):
+                    suffix, transform = _LAYER_CHECKPOINT_NAMES[part_role]
+                    ckpt_name = f"model.layers.{layer_idx}.{suffix}"
+                    yield (
+                        ckpt_name,
+                        transform_dense(
+                            f"blk.{layer_idx}.{part_role}",
+                            transform,
+                            ckpt_name,
+                            decoded=part.contiguous(),
+                        ),
+                    )
+                continue
             if role not in _LAYER_CHECKPOINT_NAMES:
                 raise ValueError(f"unsupported GGUF layer tensor: {name}")
             suffix, transform = _LAYER_CHECKPOINT_NAMES[role]
@@ -470,6 +554,12 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
 
         if pending_indexer_q or pending_indexer_k:
             raise ValueError("incomplete indexer q_proj/k_proj pair in GGUF shard set")
+        if skipped_mtp:
+            logger.info(
+                "qwen4exp_gguf: not reading the GGUF's MTP layer(s) (%d tensors); "
+                "MTP drafts load from mtp_safetensors_dir",
+                len(skipped_mtp),
+            )
 
     def _load_packed_experts(
         self,
@@ -683,11 +773,11 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
         if envs.VLLM_PLE_QUANT_DIR:
             raise ValueError(
                 "qwen4exp_gguf conflicts with VLLM_PLE_QUANT_DIR; "
-                "unset it so exact GGUF IQ4_NL PLE runs"
+                "unset it so the GGUF's own PLE table runs"
             )
         if envs.VLLM_PLE_CPU_OFFLOAD:
             raise ValueError(
-                "qwen4exp_gguf uses pinned-host UVA IQ4_NL PLE and "
+                "qwen4exp_gguf uses pinned-host UVA GGUF PLE and "
                 "conflicts with VLLM_PLE_CPU_OFFLOAD"
             )
         mm_cfg = getattr(model_config, "multimodal_config", None)
