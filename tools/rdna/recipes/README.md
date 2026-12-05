@@ -103,6 +103,7 @@ port on purpose: only one runs on a given set of cards at a time.
 | `inkling2-mini-tp2` | Inkling-2-Mini | 2 x 1 | 2 | 18222 | 760000 | 8 | DSpark, 7 drafted, 2 verified (`b<=2`), off at `b>=3` | one-shot HIP all-reduce, `MAXBAT=1024`; `ADAPTIVE=1` (`720000`) / `DRAFT_VOCAB`, `DSPARK=0` for 1M ctx |
 | `inkling2-mini-tp4` | Inkling-2-Mini | 4 x 1 | 4 | 18223 | 1048576 | 8 | DSpark, 7 drafted, 2 verified (`b<=2`), off at `b>=3` | one-shot HIP all-reduce, 4096-tok prefill, full 1M ctx fits; `ADAPTIVE=1` / `DRAFT_VOCAB` / `DSPARK=0` |
 | `qwen4-35b-gguf-q8-tp4` | Qwen4-35B-A3B Unsloth Q8_0 GGUF (text only; bring-up, not yet booted) | 4 x 1 | 4 | 18320 | 262144 | 8 | none | sources `flashnext-gguf-mtp0`; needs `GGUF_DIR` (the `Q8_0/` shards) and the gguf plugin fork; `MODEL` the `Qwen/Qwen4-35B-A3B` folder (config, `tokenizer-compat/`); Q8_0 PLE table, `PLE=bf16` (no sidecar) |
+| `qwen4-35b-hi2-tp4` | Qwen4-35B-A3B HI2 v5.0 4.26 bpw (text only; not yet booted on this tree) | 4 x 1 (EP4) | 4 | 18120 | 262144 | 8 | none | sources `qwen4-35b-mtp0`; HI2 v5 runtime (A8), int8row PLE table pinned in host RAM via UVA (`PLE=bf16`; `PLE=hi2-disk` mmaps it), the checkpoint's `tokenizer-compat/` |
 | `qwen4-35b-tp4` | Qwen4-35B-A3B BF16 (text only) | 4 x 1 (EP4) | 4 | 18320 | 65536 | 8 | none | upstream's `qwen4-35b-mtp0` on this fork's port; the checkpoint's `tokenizer-compat/` picked by default |
 
 The three `flashnext-pp3*`, `flashnext-tp4pp2-mtp2` and `flashnext-tp8-mtp2`
