@@ -84,6 +84,12 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
   // gfx1030 fp16/int8 skinny GEMM for decode-sized M (T43/T45).
   rocm_ops.def("gemv_f16_rdna2(Tensor x, Tensor w, Tensor? bias) -> Tensor");
   rocm_ops.impl("gemv_f16_rdna2", torch::kCUDA, &gemv_f16_rdna2);
+  // gfx10x bf16/fp16 skinny GEMM, fp32 FMA in a fixed order (deterministic,
+  // M-invariant), output in the input dtype or fp32 (MoE router logits).
+  rocm_ops.def(
+      "gemv_f32acc_rdna2(Tensor x, Tensor w, Tensor? bias, bool out_fp32) -> "
+      "Tensor");
+  rocm_ops.impl("gemv_f32acc_rdna2", torch::kCUDA, &gemv_f32acc_rdna2);
   rocm_ops.def(
       "gemv_i8_rdna2(Tensor x, Tensor w, Tensor scale, Tensor? bias) -> "
       "Tensor");
@@ -102,12 +108,19 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
   // Native W8A8 sdot4 dense prefill GEMM (M >= 64, per-channel int8 weights).
   rocm_ops.def(
       "gemm_w8a8_i8_rdna2(Tensor x, Tensor w_i8, Tensor w_scale, Tensor? bias, "
-      "int design=-1, Tensor? w_colsum=None, bool asym=False) -> Tensor");
+      "int design=-1, Tensor? w_colsum=None, bool asym=False, "
+      "Tensor? shift=None) -> Tensor");
   rocm_ops.impl("gemm_w8a8_i8_rdna2", torch::kCUDA, &gemm_w8a8_i8_rdna2);
+  // int8 shadow -> fp16 for the VLLM_RDNA_DENSE_INT8_ONLY prefill dequant.
+  rocm_ops.def(
+      "dequant_i8_f16_rdna2(Tensor weight_i8, Tensor scale, Tensor! out) "
+      "-> ()");
+  rocm_ops.impl("dequant_i8_f16_rdna2", torch::kCUDA, &dequant_i8_f16_rdna2);
   rocm_ops.def(
       "rdna_hc_up_gate_mix_prefill_i8(Tensor dai, Tensor w_up_i8, "
       "Tensor w_up_scale, Tensor xn, int lora_rank, int hc_count, "
-      "Tensor? w_colsum=None, bool asym=False) -> Tensor");
+      "Tensor? w_colsum=None, bool asym=False, Tensor? shift=None, "
+      "Tensor? bias=None, int rot=0) -> Tensor");
   rocm_ops.impl("rdna_hc_up_gate_mix_prefill_i8", torch::kCUDA,
                 &rdna_hc_up_gate_mix_prefill_i8);
   // HC prefill (M > 8): fused silu/up/sigmoid/mix, optional split-K down.
@@ -1112,6 +1125,54 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
   rocm_ops.impl("qsa_sparse_paged_attention_int8_rdna2", torch::kCUDA,
                 &qsa_sparse_paged_attention_int8_rdna2);
 
+  // Host-authoritative QSA KV streaming (csrc/rocm/qsa_kvstream_rdna2.cu).
+  rocm_ops.def(
+      "alloc_mapped_host_kv_rdna2(int nbytes, int headroom_bytes) -> Tensor");
+  rocm_ops.impl("alloc_mapped_host_kv_rdna2", &alloc_mapped_host_kv_rdna2);
+
+  rocm_ops.def(
+      "map_fd_host_kv_rdna2(int fd, int nbytes, int headroom_bytes, "
+      "bool zero_init) -> Tensor");
+  rocm_ops.impl("map_fd_host_kv_rdna2", &map_fd_host_kv_rdna2);
+
+  rocm_ops.def(
+      "qsa_kv_store_streamed_int4_rdna2(Tensor key, Tensor value, "
+      "Tensor(a!) host_mirror, Tensor(b!) vram_cache, Tensor slot_mapping, "
+      "Tensor map_table, int page_size, int mode, bool use_rht=True) -> ()");
+  rocm_ops.impl("qsa_kv_store_streamed_int4_rdna2", torch::kCUDA,
+                &qsa_kv_store_streamed_int4_rdna2);
+
+  rocm_ops.def(
+      "qsa_kv_store_streamed_fp16_rdna2(Tensor key, Tensor value, "
+      "Tensor(a!) host_mirror, Tensor(b!) vram_cache, Tensor slot_mapping, "
+      "Tensor map_table, int page_size, int mode) -> ()");
+  rocm_ops.impl("qsa_kv_store_streamed_fp16_rdna2", torch::kCUDA,
+                &qsa_kv_store_streamed_fp16_rdna2);
+
+  rocm_ops.def(
+      "qsa_kv_resolve_raw_rdna2(Tensor(a!) sel, Tensor nsel, Tensor(b!) res, "
+      "Tensor(c!) slot_block, Tensor(d!) slot_state, Tensor(e!) ctl, "
+      "Tensor host_mirror, Tensor(f!) vram_ring, Tensor(g!) miss_block, "
+      "Tensor(h!) miss_slot) -> ()");
+  rocm_ops.impl("qsa_kv_resolve_raw_rdna2", torch::kCUDA,
+                &qsa_kv_resolve_raw_rdna2);
+
+  rocm_ops.def(
+      "qsa_kv_resolve_indices_rdna2(Tensor logical_indices, Tensor "
+      "block_table, "
+      "Tensor token_to_req, Tensor(a!) res, Tensor(b!) slot_block, "
+      "Tensor(c!) slot_state, Tensor(d!) ctl, Tensor host_mirror, "
+      "Tensor(e!) vram_ring, Tensor(f!) miss_block, Tensor(g!) miss_slot, "
+      "Tensor(h!) out_ring_indices, int page_size) -> ()");
+  rocm_ops.impl("qsa_kv_resolve_indices_rdna2", torch::kCUDA,
+                &qsa_kv_resolve_indices_rdna2);
+
+  rocm_ops.def(
+      "qsa_kv_stage_copy_rdna2(Tensor host_mirror, Tensor(a!) vram_stage, "
+      "Tensor active_hma_blocks, int num_active, int hma_block_bytes) -> ()");
+  rocm_ops.impl("qsa_kv_stage_copy_rdna2", torch::kCUDA,
+                &qsa_kv_stage_copy_rdna2);
+
   // QSA metadata builder (HIP port of common/qsa_cache.py's
   // _build_qsa_metadata_kernel); runs on gfx10x instead of the Triton builder.
   rocm_ops.def(
@@ -1837,6 +1898,281 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, rocm_ops) {
                 &rdna_hint_flex_moe_gemm_rdna2);
   rocm_ops.impl("rdna_hint_flex_gemv_i8_rdna2", torch::kCUDA,
                 &rdna_hint_flex_gemv_i8_rdna2);
+
+  rocm_ops.def(
+      "hi2_moe_transform_rdna2(Tensor x, int src_div, "
+      "Tensor expert_ids_flat, Tensor inv_col_scale, int col_off, "
+      "int act_offset, Tensor! out) -> ()");
+  rocm_ops.impl("hi2_moe_transform_rdna2", torch::kCUDA,
+                &hi2_moe_transform_rdna2);
+  rocm_ops.def(
+      "hi2_moe_swiglu_transform_rdna2(Tensor gate_up, "
+      "Tensor expert_ids_flat, Tensor inv_col_scale, int col_off, "
+      "int act_offset, float gate_softcap, float up_softcap, Tensor! out, "
+      "int act_mode=0) -> ()");
+  rocm_ops.impl("hi2_moe_swiglu_transform_rdna2", torch::kCUDA,
+                &hi2_moe_swiglu_transform_rdna2);
+  rocm_ops.def(
+      "hi2_moe_gemm_rdna2(Tensor x_rot, Tensor sorted_ids, "
+      "Tensor expert_ids, Tensor ntpp, Tensor kcodes, Tensor bucket_off, "
+      "Tensor row_scale, Tensor part_off, Tensor row_id, Tensor width_off, "
+      "Tensor cb2, Tensor cb3_pack, Tensor cb4, int max_tiles128, "
+      "int max_tiles64, int block_size_m, int num_parts, int rows_per_part, "
+      "int k, Tensor! out) -> ()");
+  rocm_ops.impl("hi2_moe_gemm_rdna2", torch::kCUDA, &hi2_moe_gemm_rdna2);
+  rocm_ops.def(
+      "hi2_moe_prefill_rdna2(Tensor x_rot, Tensor sorted_ids, "
+      "Tensor cta_info, Tensor kcodes, Tensor bucket_off, Tensor row_scale, "
+      "Tensor part_off, Tensor row_id, Tensor width_off, Tensor cb2, "
+      "Tensor cb3_pack, Tensor cb4, int max_tiles256, "
+      "int num_parts, int rows_per_part, int k, Tensor! out) -> ()");
+  rocm_ops.impl("hi2_moe_prefill_rdna2", torch::kCUDA, &hi2_moe_prefill_rdna2);
+  rocm_ops.def(
+      "hi2_moe_reduce_rdna2(Tensor rows, Tensor topk_w, Tensor! out) -> ()");
+  rocm_ops.impl("hi2_moe_reduce_rdna2", torch::kCUDA, &hi2_moe_reduce_rdna2);
+  rocm_ops.def(
+      "hi2_moe_transform_i8_rdna2(Tensor x, int src_div, "
+      "Tensor expert_ids_flat, Tensor inv_col_scale, int col_off, "
+      "int act_offset, Tensor! out_i8, Tensor! out_sc) -> ()");
+  rocm_ops.impl("hi2_moe_transform_i8_rdna2", torch::kCUDA,
+                &hi2_moe_transform_i8_rdna2);
+  rocm_ops.def(
+      "hi2_moe_swiglu_transform_i8_rdna2(Tensor gate_up, "
+      "Tensor expert_ids_flat, Tensor inv_col_scale, int col_off, "
+      "int act_offset, float gate_softcap, float up_softcap, Tensor! out_i8, "
+      "Tensor! out_sc, int act_mode=0) -> ()");
+  rocm_ops.impl("hi2_moe_swiglu_transform_i8_rdna2", torch::kCUDA,
+                &hi2_moe_swiglu_transform_i8_rdna2);
+  rocm_ops.def(
+      "hi2_moe_gemm_a8_rdna2(Tensor x_i8, Tensor x_sc, int x_src_div, "
+      "Tensor sorted_ids, Tensor expert_ids, Tensor ntpp, Tensor kcodes_i8, "
+      "Tensor bucket_off, Tensor row_scale_i8, Tensor part_off, "
+      "Tensor row_id, Tensor width_off, Tensor cb2_i8, Tensor cb3_i8, "
+      "Tensor cb4_i8, int max_tiles128, int max_tiles64, int block_size_m, "
+      "int num_parts, int rows_per_part, int k, Tensor! out) -> ()");
+  rocm_ops.impl("hi2_moe_gemm_a8_rdna2", torch::kCUDA, &hi2_moe_gemm_a8_rdna2);
+  rocm_ops.def(
+      "hi2_moe_prefill_a8_rdna2(Tensor x_i8, Tensor x_sc, int x_src_div, "
+      "Tensor sorted_ids, Tensor cta_info, Tensor kcodes_i8, "
+      "Tensor bucket_off, Tensor row_scale_i8, Tensor part_off, "
+      "Tensor row_id, Tensor width_off, Tensor cb2_i8, Tensor cb3_i8, "
+      "Tensor cb4_i8, int max_tiles512, int num_parts, int rows_per_part, "
+      "int k, Tensor! out) -> ()");
+  rocm_ops.impl("hi2_moe_prefill_a8_rdna2", torch::kCUDA,
+                &hi2_moe_prefill_a8_rdna2);
+  rocm_ops.def(
+      "hi2_moe_forward_a8_rdna2(Tensor x, Tensor flat_expert_ids, "
+      "Tensor topk_w, Tensor sorted_ids, Tensor expert_ids, Tensor ntpp, "
+      "Tensor cta_info, Tensor w13_kcodes_i8, Tensor w13_bucket_off, "
+      "Tensor w13_row_scale_i8, Tensor w13_part_off, Tensor w13_row_id, "
+      "Tensor w13_width_off, Tensor w13_cb2_i8, Tensor w13_cb3_i8, "
+      "Tensor w13_cb4_i8, Tensor w13_inv_col_scale, Tensor w2_kcodes_i8, "
+      "Tensor w2_bucket_off, Tensor w2_row_scale_i8, Tensor w2_part_off, "
+      "Tensor w2_row_id, Tensor w2_width_off, Tensor w2_cb2_i8, "
+      "Tensor w2_cb3_i8, Tensor w2_cb4_i8, Tensor w2_inv_col_scale, "
+      "int w13_col_off, int w13_act_offset, int w2_col_off, "
+      "int w2_act_offset, int w13_mt512, int w13_mt128, int w13_mt64, "
+      "int w2_mt512, int w2_mt128, int w2_mt64, int block_size_m, "
+      "int inter_dim, int hidden_dim, int k13, int k2, float gate_cap, "
+      "float up_cap, int act_mode, Tensor! act_i8, Tensor! act_sc, "
+      "Tensor! inter_f16, Tensor! out) -> ()");
+  rocm_ops.impl("hi2_moe_forward_a8_rdna2", torch::kCUDA,
+                &hi2_moe_forward_a8_rdna2);
+
+  // FITQ RDNA2 kernels (csrc/rocm/fitq_rdna2.cu).
+  rocm_ops.def(
+      "fitq_decode_tiles_rdna2(Tensor streams, int code_id, "
+      "Tensor! out_u8) -> ()");
+  rocm_ops.impl("fitq_decode_tiles_rdna2", torch::kCUDA,
+                &fitq_decode_tiles_rdna2);
+
+  rocm_ops.def(
+      "fitq_unrotate_plain8_rdna2(Tensor u8, Tensor s_row, Tensor sign_in, "
+      "int rot_in, Tensor out_signs, int rot_out, Tensor! out_f16) -> ()");
+  rocm_ops.impl("fitq_unrotate_plain8_rdna2", torch::kCUDA,
+                &fitq_unrotate_plain8_rdna2);
+
+  rocm_ops.def(
+      "fitq_moe_transform_i8_rdna2(Tensor x, Tensor sign_in, int rot_in, "
+      "Tensor! out_i8, Tensor! out_sc, Tensor! out_sum) -> ()");
+  rocm_ops.impl("fitq_moe_transform_i8_rdna2", torch::kCUDA,
+                &fitq_moe_transform_i8_rdna2);
+
+  rocm_ops.def(
+      "fitq_moe_swiglu_transform_i8_rdna2(Tensor gu_f16, Tensor local_eids, "
+      "Tensor w13_out_signs, int w13_rot_out, Tensor w2_sign_in, int "
+      "w2_rot_in, "
+      "Tensor! out_i8, Tensor! out_sc, Tensor! out_sum) -> ()");
+  rocm_ops.impl("fitq_moe_swiglu_transform_i8_rdna2", torch::kCUDA,
+                &fitq_moe_swiglu_transform_i8_rdna2);
+
+  rocm_ops.def(
+      "fitq_moe_gemm_a8_rdna2(Tensor x_i8, Tensor x_sc, Tensor x_sum, "
+      "int x_src_div, Tensor sorted_ids, Tensor expert_ids, Tensor ntpp, "
+      "Tensor streams, Tensor expert_off, Tensor expert_code, "
+      "Tensor eff_scale, Tensor! out, int block_size_m, int n, int k) -> ()");
+  rocm_ops.impl("fitq_moe_gemm_a8_rdna2", torch::kCUDA,
+                &fitq_moe_gemm_a8_rdna2);
+
+  rocm_ops.def(
+      "fitq_moe_prefill_a8_rdna2(Tensor x_i8, Tensor x_sc, Tensor x_sum, "
+      "int x_src_div, Tensor sorted_ids, Tensor cta_info, Tensor streams, "
+      "Tensor expert_off, Tensor expert_code, Tensor eff_scale, Tensor! out, "
+      "int n, int k) -> ()");
+  rocm_ops.impl("fitq_moe_prefill_a8_rdna2", torch::kCUDA,
+                &fitq_moe_prefill_a8_rdna2);
+
+  rocm_ops.def(
+      "fitq_moe_unrot_reduce_rdna2(Tensor rows, Tensor local_eids, "
+      "Tensor topk_w, Tensor w2_out_signs, int w2_rot_out, Tensor! out) -> ()");
+  rocm_ops.impl("fitq_moe_unrot_reduce_rdna2", torch::kCUDA,
+                &fitq_moe_unrot_reduce_rdna2);
+
+  rocm_ops.def(
+      "fitq_map_eids_rdna2(Tensor topk_ids, Tensor expert_map, "
+      "Tensor! out_local_eids) -> ()");
+  rocm_ops.impl("fitq_map_eids_rdna2", torch::kCUDA, &fitq_map_eids_rdna2);
+
+  rocm_ops.def(
+      "fitq_moe_decode_splitk_a8_rdna2(Tensor x_i8, Tensor x_sc, Tensor x_sum, "
+      "int x_src_div, Tensor local_eids, Tensor streams, Tensor expert_off, "
+      "Tensor expert_code, Tensor eff_scale, Tensor! out, int n, int k) -> ()");
+  rocm_ops.impl("fitq_moe_decode_splitk_a8_rdna2", torch::kCUDA,
+                &fitq_moe_decode_splitk_a8_rdna2);
+
+  // HYV4-Flash RDNA2 kernels (csrc/rocm/rdna/hy4/).
+  rocm_ops.def("sigmoid_gate_mul_rdna2(Tensor x, Tensor gate) -> Tensor");
+  rocm_ops.impl("sigmoid_gate_mul_rdna2", torch::kCUDA,
+                &sigmoid_gate_mul_rdna2);
+
+  rocm_ops.def("hy4_linear_f32_rdna2(Tensor x, Tensor weight) -> Tensor");
+  rocm_ops.impl("hy4_linear_f32_rdna2", torch::kCUDA, &hy4_linear_f32_rdna2);
+
+  rocm_ops.def(
+      "hy4_mla_bmm_f16_rdna2(Tensor a, Tensor b, Tensor(a!) out) -> ()");
+  rocm_ops.impl("hy4_mla_bmm_f16_rdna2", torch::kCUDA, &hy4_mla_bmm_f16_rdna2);
+
+  rocm_ops.def(
+      "gather_lookback_rdna2(Tensor! lookback, Tensor idx_mapping, "
+      "Tensor query_start_loc, Tensor positions, Tensor all_token_ids, "
+      "int num_reqs) -> ()");
+  rocm_ops.impl("gather_lookback_rdna2", torch::kCUDA, &gather_lookback_rdna2);
+
+  rocm_ops.def(
+      "hy4_ihc_post_rdna2(Tensor x, Tensor residual, Tensor post) -> Tensor");
+  rocm_ops.impl("hy4_ihc_post_rdna2", torch::kCUDA, &hy4_ihc_post_rdna2);
+
+  rocm_ops.def(
+      "hy4_ihc_boundary_rdna2(Tensor residual, Tensor prev_x, "
+      "Tensor prev_post, Tensor fn, Tensor hc_scale, Tensor hc_base, "
+      "Tensor rms_w, float rms_eps, float hc_eps, "
+      "float hc_magnitude) -> Tensor[]");
+  rocm_ops.impl("hy4_ihc_boundary_rdna2", torch::kCUDA,
+                &hy4_ihc_boundary_rdna2);
+
+  rocm_ops.def(
+      "hy4_ihc_head_rdna2(Tensor x, Tensor fn, Tensor hc_scale, "
+      "Tensor hc_base, float rms_eps, float hc_eps) -> Tensor");
+  rocm_ops.impl("hy4_ihc_head_rdna2", torch::kCUDA, &hy4_ihc_head_rdna2);
+
+  rocm_ops.def(
+      "engram_hash_ids_rdna2(Tensor input_ids, Tensor token_map, "
+      "Tensor query_start_loc, Tensor seq_lens, Tensor lookback_token_ids, "
+      "Tensor multipliers, Tensor primes, Tensor offsets, Tensor visual_ids, "
+      "int num_actual_tokens, int pad_id, int layout_pad_token_id, "
+      "int dead_id) -> Tensor");
+  rocm_ops.impl("engram_hash_ids_rdna2", torch::kCUDA, &engram_hash_ids_rdna2);
+
+  rocm_ops.def(
+      "engram_uva_lookup_dequant_norm_rdna2(Tensor weight_uva, "
+      "Tensor? scale_uva, Tensor hashes, int head_start, int head_end, "
+      "int vocab_start, Tensor gamma, float eps) -> Tensor");
+  rocm_ops.impl("engram_uva_lookup_dequant_norm_rdna2", torch::kCUDA,
+                &engram_uva_lookup_dequant_norm_rdna2);
+
+  rocm_ops.def(
+      "engram_gated_update_rdna2(Tensor hidden, Tensor proj, Tensor hashes, "
+      "Tensor key_norm, Tensor query_norm, Tensor pre_gamma, Tensor hc_scales, "
+      "float eps) -> Tensor");
+  rocm_ops.impl("engram_gated_update_rdna2", torch::kCUDA,
+                &engram_gated_update_rdna2);
+
+  rocm_ops.def(
+      "indexpool_prepare_groups_rdna2(Tensor keys, Tensor positions, "
+      "Tensor tail, Tensor tail_table, Tensor query_start_loc, "
+      "Tensor seq_lens, int num_actual_tokens, int ratio) "
+      "-> (Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, "
+      "Tensor)");
+  rocm_ops.impl("indexpool_prepare_groups_rdna2", torch::kCUDA,
+                &indexpool_prepare_groups_rdna2);
+
+  rocm_ops.def(
+      "indexpool_write_tails_rdna2(Tensor keys, Tensor positions, "
+      "Tensor! tail, Tensor tail_table, Tensor query_start_loc, "
+      "Tensor seq_lens) -> ()");
+  rocm_ops.impl("indexpool_write_tails_rdna2", torch::kCUDA,
+                &indexpool_write_tails_rdna2);
+
+  rocm_ops.def(
+      "indexpool_quantize_query_rdna2(Tensor query, Tensor head_weights, "
+      "Tensor positions, Tensor inv_freq, int padded_heads, bool three, "
+      "bool interleaved, int s0, int s1, int s2) -> (Tensor, Tensor)");
+  rocm_ops.impl("indexpool_quantize_query_rdna2", torch::kCUDA,
+                &indexpool_quantize_query_rdna2);
+
+  rocm_ops.def(
+      "indexpool_pool_quantize_write_rdna2(Tensor values, Tensor gates, "
+      "Tensor ape, Tensor norm_w, float eps, Tensor group_positions, "
+      "Tensor inv_freq, Tensor! cache, Tensor table, Tensor owners, "
+      "Tensor groups, Tensor active, bool mx_scales, bool three, "
+      "bool interleaved, int s0, int s1, int s2) -> ()");
+  rocm_ops.impl("indexpool_pool_quantize_write_rdna2", torch::kCUDA,
+                &indexpool_pool_quantize_write_rdna2);
+
+  rocm_ops.def(
+      "indexpool_expand_groups_rdna2(Tensor! logits, Tensor upper, "
+      "int budget, Tensor logical, Tensor active, int ratio, "
+      "Tensor! out) -> ()");
+  rocm_ops.impl("indexpool_expand_groups_rdna2", torch::kCUDA,
+                &indexpool_expand_groups_rdna2);
+
+  rocm_ops.def(
+      "sparse_mla_fp16_rdna2(Tensor q_nope, Tensor q_pe, Tensor kv_cache, "
+      "Tensor block_table, Tensor query_start_loc, Tensor seq_lens, "
+      "Tensor? topk_indices, Tensor attn_sink, float sm_scale, "
+      "int sliding_window, int num_actual_tokens) -> Tensor");
+  rocm_ops.impl("sparse_mla_fp16_rdna2", torch::kCUDA, &sparse_mla_fp16_rdna2);
+
+  rocm_ops.def(
+      "dfly_prepare_inputs_rdna2(Tensor! input_ids, Tensor! positions, "
+      "Tensor! is_padding, Tensor! query_start_loc, Tensor! seq_lens, "
+      "Tensor! active, Tensor! source_rows, Tensor! anchors, "
+      "Tensor! target_hidden_out, Tensor? mrope_positions, "
+      "Tensor! draft_idx_mapping, Tensor! out_temperature, Tensor! out_seeds, "
+      "Tensor target_query_start_loc, Tensor target_positions, "
+      "Tensor idx_mapping, Tensor num_sampled, Tensor num_rejected, "
+      "Tensor last_sampled, Tensor target_hidden, Tensor? mrope_delta, "
+      "Tensor temperature, Tensor seeds, Tensor max_model_len, "
+      "int mask_token_id, int query_width, int num_reqs, int padded_batch) "
+      "-> ()");
+  rocm_ops.impl("dfly_prepare_inputs_rdna2", torch::kCUDA,
+                &dfly_prepare_inputs_rdna2);
+
+  rocm_ops.def(
+      "dfly_write_query_slots_rdna2(Tensor! slot_mapping, Tensor positions, "
+      "Tensor active, Tensor block_table, int block_size, "
+      "Tensor max_model_len, int query_width, int padded_batch, "
+      "int pad_slot_id) -> ()");
+  rocm_ops.impl("dfly_write_query_slots_rdna2", torch::kCUDA,
+                &dfly_write_query_slots_rdna2);
+
+  rocm_ops.def(
+      "dfly_build_reuse_indices_rdna2(Tensor! out, Tensor snapshots, "
+      "Tensor layer_snapshot_slots, Tensor active, Tensor source_rows, "
+      "Tensor anchors, int target_topk, int local_window, int query_width, "
+      "int padded_batch) -> ()");
+  rocm_ops.impl("dfly_build_reuse_indices_rdna2", torch::kCUDA,
+                &dfly_build_reuse_indices_rdna2);
 #endif
 
   // EXL3 (QTIP-style bitshift trellis) kernels are RDNA-generic

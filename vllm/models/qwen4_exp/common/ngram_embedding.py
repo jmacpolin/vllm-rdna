@@ -210,18 +210,34 @@ class Qwen4ExpPLEEmbeddingMethod(QuantizeMethodBase):
         payload = getattr(quant_config, "gguf_ple_payload", None)
         if quant_config is not None and payload is not None:
             if embedding_dtype is not None:
-                raise ValueError("GGUF IQ4_NL PLE is incompatible with embedding_dtype")
+                raise ValueError("GGUF PLE is incompatible with embedding_dtype")
             if envs.VLLM_PLE_QUANT_DIR:
-                raise ValueError("GGUF IQ4_NL PLE conflicts with VLLM_PLE_QUANT_DIR")
+                raise ValueError("GGUF PLE conflicts with VLLM_PLE_QUANT_DIR")
             if envs.VLLM_PLE_CPU_OFFLOAD:
-                raise ValueError(
-                    "GGUF IQ4_NL PLE does not support VLLM_PLE_CPU_OFFLOAD"
-                )
+                raise ValueError("GGUF PLE does not support VLLM_PLE_CPU_OFFLOAD")
             if quant_config.get_name() != "gguf":
                 raise ValueError("gguf_ple_payload requires GGUF quantization")
-            from .gguf_ple_embedding import Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod
+            from .gguf_ple_embedding import gguf_ple_embedding_method
 
-            return Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(payload)
+            return gguf_ple_embedding_method(payload)
+        fitq_payload = getattr(quant_config, "fitq_ple_payload", None)
+        if quant_config is not None and fitq_payload is not None:
+            if embedding_dtype is not None:
+                raise ValueError(
+                    "FITQ int8row PLE is incompatible with embedding_dtype"
+                )
+            if envs.VLLM_PLE_QUANT_DIR:
+                raise ValueError("FITQ int8row PLE conflicts with VLLM_PLE_QUANT_DIR")
+            if envs.VLLM_PLE_CPU_OFFLOAD:
+                raise ValueError(
+                    "FITQ int8row PLE uses pinned-host UVA and conflicts with "
+                    "VLLM_PLE_CPU_OFFLOAD"
+                )
+            if quant_config.get_name() != "fitq":
+                raise ValueError("fitq_ple_payload requires FITQ quantization")
+            from .fitq_ple_embedding import Qwen4ExpPLEFITQInt8RowEmbeddingMethod
+
+            return Qwen4ExpPLEFITQInt8RowEmbeddingMethod(fitq_payload)
         if embedding_dtype == "nvfp4":
             return Qwen4ExpPLENvFp4EmbeddingMethod()
         if embedding_dtype == "float8_e4m3fn":

@@ -40,6 +40,9 @@ void moe_resident_int4_decode(const at::Tensor& input, const at::Tensor& w13,
 
 at::Tensor gemv_f16_rdna2(const at::Tensor& x, const at::Tensor& w,
                           const std::optional<at::Tensor>& bias);
+at::Tensor gemv_f32acc_rdna2(const at::Tensor& x, const at::Tensor& w,
+                             const std::optional<at::Tensor>& bias,
+                             bool out_fp32);
 at::Tensor gemv_i8_rdna2(const at::Tensor& x, const at::Tensor& w,
                          const at::Tensor& scale,
                          const std::optional<at::Tensor>& bias);
@@ -48,11 +51,17 @@ at::Tensor gemm_w8a8_i8_rdna2(const at::Tensor& x, const at::Tensor& w_i8,
                               const std::optional<at::Tensor>& bias,
                               int64_t design,
                               const std::optional<at::Tensor>& w_colsum,
-                              bool asym);
+                              bool asym,
+                              const std::optional<at::Tensor>& shift);
 at::Tensor rdna_hc_up_gate_mix_prefill_i8(
     const at::Tensor& dai, const at::Tensor& w_up_i8,
     const at::Tensor& w_up_scale, const at::Tensor& xn, int64_t lora_rank,
-    int64_t hc_count, const std::optional<at::Tensor>& w_colsum, bool asym);
+    int64_t hc_count, const std::optional<at::Tensor>& w_colsum, bool asym,
+    const std::optional<at::Tensor>& shift,
+    const std::optional<at::Tensor>& bias, int64_t rot);
+// int8 shadow -> fp16 weight, bit-identical to torch.mul(w, scale[:, None]).
+void dequant_i8_f16_rdna2(const at::Tensor& weight_i8, const at::Tensor& scale,
+                          at::Tensor& out);
 std::tuple<at::Tensor, at::Tensor> rdna_gemv_act(
     const at::Tensor& x, const at::Tensor& w,
     const std::optional<at::Tensor>& scale, int64_t act_cols, double act_scale,
@@ -1287,6 +1296,48 @@ torch::Tensor qsa_sparse_paged_attention_int8_rdna2(
     const at::Tensor& logical_indices, const at::Tensor& block_table,
     const at::Tensor& token_to_req, c10::optional<at::Tensor> out);
 
+// Host-authoritative QSA KV streaming ops for gfx1030
+// (csrc/rocm/qsa_kvstream_rdna2.cu).
+torch::Tensor alloc_mapped_host_kv_rdna2(int64_t nbytes,
+                                         int64_t headroom_bytes);
+
+torch::Tensor map_fd_host_kv_rdna2(int64_t fd, int64_t nbytes,
+                                   int64_t headroom_bytes, bool zero_init);
+
+void qsa_kv_store_streamed_int4_rdna2(torch::Tensor key, torch::Tensor value,
+                                      torch::Tensor host_mirror,
+                                      torch::Tensor vram_cache,
+                                      torch::Tensor slot_mapping,
+                                      torch::Tensor map_table,
+                                      int64_t page_size, int64_t mode,
+                                      bool use_rht = true);
+
+void qsa_kv_store_streamed_fp16_rdna2(torch::Tensor key, torch::Tensor value,
+                                      torch::Tensor host_mirror,
+                                      torch::Tensor vram_cache,
+                                      torch::Tensor slot_mapping,
+                                      torch::Tensor map_table,
+                                      int64_t page_size, int64_t mode);
+
+void qsa_kv_resolve_raw_rdna2(torch::Tensor sel, torch::Tensor nsel,
+                              torch::Tensor res, torch::Tensor slot_block,
+                              torch::Tensor slot_state, torch::Tensor ctl,
+                              torch::Tensor host_mirror,
+                              torch::Tensor vram_ring, torch::Tensor miss_block,
+                              torch::Tensor miss_slot);
+
+void qsa_kv_resolve_indices_rdna2(
+    torch::Tensor logical_indices, torch::Tensor block_table,
+    torch::Tensor token_to_req, torch::Tensor res, torch::Tensor slot_block,
+    torch::Tensor slot_state, torch::Tensor ctl, torch::Tensor host_mirror,
+    torch::Tensor vram_ring, torch::Tensor miss_block, torch::Tensor miss_slot,
+    torch::Tensor out_ring_indices, int64_t page_size);
+
+void qsa_kv_stage_copy_rdna2(torch::Tensor host_mirror,
+                             torch::Tensor vram_stage,
+                             torch::Tensor active_hma_blocks,
+                             int64_t num_active, int64_t hma_block_bytes);
+
 torch::Tensor qsa_expand_indices_rdna2(
     const at::Tensor& block_indices, const at::Tensor& query_positions,
     const at::Tensor& sequence_lengths, const at::Tensor& token_to_req,
@@ -1910,6 +1961,126 @@ void rdna_hint_flex_moe_gemm_rdna2(
     torch::Tensor blk_params, torch::Tensor param_off, torch::Tensor row_consts,
     torch::Tensor row_nbits, torch::Tensor row_block, int64_t n_out,
     torch::Tensor out);
+// hi2 (HadamardINT2-FP16 spec v4.0/v4.1) RDNA2 MoE kernels.
+void hi2_moe_transform_rdna2(torch::Tensor x, int64_t src_div,
+                             torch::Tensor expert_ids_flat,
+                             torch::Tensor inv_col_scale, int64_t col_off,
+                             int64_t act_offset, torch::Tensor out);
+void hi2_moe_swiglu_transform_rdna2(torch::Tensor gate_up,
+                                    torch::Tensor expert_ids_flat,
+                                    torch::Tensor inv_col_scale,
+                                    int64_t col_off, int64_t act_offset,
+                                    double gate_softcap, double up_softcap,
+                                    torch::Tensor out, int64_t act_mode = 0);
+void hi2_moe_gemm_rdna2(torch::Tensor x_rot, torch::Tensor sorted_ids,
+                        torch::Tensor expert_ids, torch::Tensor ntpp,
+                        torch::Tensor kcodes, torch::Tensor bucket_off,
+                        torch::Tensor row_scale, torch::Tensor part_off,
+                        torch::Tensor row_id, torch::Tensor width_off,
+                        torch::Tensor cb2, torch::Tensor cb3_pack,
+                        torch::Tensor cb4, int64_t max_tiles128,
+                        int64_t max_tiles64, int64_t block_size_m,
+                        int64_t num_parts, int64_t rows_per_part, int64_t k,
+                        torch::Tensor out);
+void hi2_moe_prefill_rdna2(torch::Tensor x_rot, torch::Tensor sorted_ids,
+                           torch::Tensor cta_info, torch::Tensor kcodes,
+                           torch::Tensor bucket_off, torch::Tensor row_scale,
+                           torch::Tensor part_off, torch::Tensor row_id,
+                           torch::Tensor width_off, torch::Tensor cb2,
+                           torch::Tensor cb3_pack, torch::Tensor cb4,
+                           int64_t max_tiles256, int64_t num_parts,
+                           int64_t rows_per_part, int64_t k, torch::Tensor out);
+void hi2_moe_reduce_rdna2(torch::Tensor rows, torch::Tensor topk_w,
+                          torch::Tensor out);
+void hi2_moe_transform_i8_rdna2(torch::Tensor x, int64_t src_div,
+                                torch::Tensor expert_ids_flat,
+                                torch::Tensor inv_col_scale, int64_t col_off,
+                                int64_t act_offset, torch::Tensor out_i8,
+                                torch::Tensor out_sc);
+void hi2_moe_swiglu_transform_i8_rdna2(
+    torch::Tensor gate_up, torch::Tensor expert_ids_flat,
+    torch::Tensor inv_col_scale, int64_t col_off, int64_t act_offset,
+    double gate_softcap, double up_softcap, torch::Tensor out_i8,
+    torch::Tensor out_sc, int64_t act_mode = 0);
+void hi2_moe_gemm_a8_rdna2(torch::Tensor x_i8, torch::Tensor x_sc,
+                           int64_t x_src_div, torch::Tensor sorted_ids,
+                           torch::Tensor expert_ids, torch::Tensor ntpp,
+                           torch::Tensor kcodes_i8, torch::Tensor bucket_off,
+                           torch::Tensor row_scale_i8, torch::Tensor part_off,
+                           torch::Tensor row_id, torch::Tensor width_off,
+                           torch::Tensor cb2_i8, torch::Tensor cb3_i8,
+                           torch::Tensor cb4_i8, int64_t max_tiles128,
+                           int64_t max_tiles64, int64_t block_size_m,
+                           int64_t num_parts, int64_t rows_per_part, int64_t k,
+                           torch::Tensor out);
+void hi2_moe_prefill_a8_rdna2(
+    torch::Tensor x_i8, torch::Tensor x_sc, int64_t x_src_div,
+    torch::Tensor sorted_ids, torch::Tensor cta_info, torch::Tensor kcodes_i8,
+    torch::Tensor bucket_off, torch::Tensor row_scale_i8,
+    torch::Tensor part_off, torch::Tensor row_id, torch::Tensor width_off,
+    torch::Tensor cb2_i8, torch::Tensor cb3_i8, torch::Tensor cb4_i8,
+    int64_t max_tiles512, int64_t num_parts, int64_t rows_per_part, int64_t k,
+    torch::Tensor out);
+void hi2_moe_forward_a8_rdna2(
+    torch::Tensor x, torch::Tensor flat_expert_ids, torch::Tensor topk_w,
+    torch::Tensor sorted_ids, torch::Tensor expert_ids, torch::Tensor ntpp,
+    torch::Tensor cta_info, torch::Tensor w13_kcodes_i8,
+    torch::Tensor w13_bucket_off, torch::Tensor w13_row_scale_i8,
+    torch::Tensor w13_part_off, torch::Tensor w13_row_id,
+    torch::Tensor w13_width_off, torch::Tensor w13_cb2_i8,
+    torch::Tensor w13_cb3_i8, torch::Tensor w13_cb4_i8,
+    torch::Tensor w13_inv_col_scale, torch::Tensor w2_kcodes_i8,
+    torch::Tensor w2_bucket_off, torch::Tensor w2_row_scale_i8,
+    torch::Tensor w2_part_off, torch::Tensor w2_row_id,
+    torch::Tensor w2_width_off, torch::Tensor w2_cb2_i8,
+    torch::Tensor w2_cb3_i8, torch::Tensor w2_cb4_i8,
+    torch::Tensor w2_inv_col_scale, int64_t w13_col_off, int64_t w13_act_offset,
+    int64_t w2_col_off, int64_t w2_act_offset, int64_t w13_mt512,
+    int64_t w13_mt128, int64_t w13_mt64, int64_t w2_mt512, int64_t w2_mt128,
+    int64_t w2_mt64, int64_t block_size_m, int64_t inter_dim,
+    int64_t hidden_dim, int64_t k13, int64_t k2, double gate_cap, double up_cap,
+    int64_t act_mode, torch::Tensor act_i8, torch::Tensor act_sc,
+    torch::Tensor inter_f16, torch::Tensor out);
+
+// FITQ RDNA2 (gfx1030) kernels (csrc/rocm/fitq_rdna2.cu).
+void fitq_decode_tiles_rdna2(torch::Tensor streams, int64_t code_id,
+                             torch::Tensor out_u8);
+void fitq_unrotate_plain8_rdna2(torch::Tensor u8, torch::Tensor s_row,
+                                torch::Tensor sign_in, int64_t rot_in,
+                                torch::Tensor out_signs, int64_t rot_out,
+                                torch::Tensor out_f16);
+void fitq_moe_transform_i8_rdna2(torch::Tensor x, torch::Tensor sign_in,
+                                 int64_t rot_in, torch::Tensor out_i8,
+                                 torch::Tensor out_sc, torch::Tensor out_sum);
+void fitq_moe_swiglu_transform_i8_rdna2(
+    torch::Tensor gu_f16, torch::Tensor local_eids, torch::Tensor w13_out_signs,
+    int64_t w13_rot_out, torch::Tensor w2_sign_in, int64_t w2_rot_in,
+    torch::Tensor out_i8, torch::Tensor out_sc, torch::Tensor out_sum);
+void fitq_moe_gemm_a8_rdna2(torch::Tensor x_i8, torch::Tensor x_sc,
+                            torch::Tensor x_sum, int64_t x_src_div,
+                            torch::Tensor sorted_ids, torch::Tensor expert_ids,
+                            torch::Tensor ntpp, torch::Tensor streams,
+                            torch::Tensor expert_off, torch::Tensor expert_code,
+                            torch::Tensor eff_scale, torch::Tensor out,
+                            int64_t block_size_m, int64_t n, int64_t k);
+void fitq_moe_prefill_a8_rdna2(torch::Tensor x_i8, torch::Tensor x_sc,
+                               torch::Tensor x_sum, int64_t x_src_div,
+                               torch::Tensor sorted_ids, torch::Tensor cta_info,
+                               torch::Tensor streams, torch::Tensor expert_off,
+                               torch::Tensor expert_code,
+                               torch::Tensor eff_scale, torch::Tensor out,
+                               int64_t n, int64_t k);
+void fitq_moe_unrot_reduce_rdna2(torch::Tensor rows, torch::Tensor local_eids,
+                                 torch::Tensor topk_w,
+                                 torch::Tensor w2_out_signs, int64_t w2_rot_out,
+                                 torch::Tensor out);
+void fitq_map_eids_rdna2(torch::Tensor topk_ids, torch::Tensor expert_map,
+                         torch::Tensor out_local_eids);
+void fitq_moe_decode_splitk_a8_rdna2(
+    torch::Tensor x_i8, torch::Tensor x_sc, torch::Tensor x_sum,
+    int64_t x_src_div, torch::Tensor local_eids, torch::Tensor streams,
+    torch::Tensor expert_off, torch::Tensor expert_code,
+    torch::Tensor eff_scale, torch::Tensor out, int64_t n, int64_t k);
 // RDNA3.5 only: Fused Gated Delta Net prefill kernel.
 // Mutates `out` and `final_state` in place.
 void rdna35_gdn_chunked(torch::Tensor& q, torch::Tensor& k, torch::Tensor& v,
@@ -1917,3 +2088,104 @@ void rdna35_gdn_chunked(torch::Tensor& q, torch::Tensor& k, torch::Tensor& v,
                         std::optional<torch::Tensor> initial_state,
                         torch::Tensor& cu_seqlens, torch::Tensor& out,
                         torch::Tensor& final_state, double scale);
+
+// HYV4-Flash RDNA2 kernels (csrc/rocm/rdna/hy4/).
+torch::Tensor sigmoid_gate_mul_rdna2(torch::Tensor const& x,
+                                     torch::Tensor const& gate);
+torch::Tensor hy4_linear_f32_rdna2(torch::Tensor const& x,
+                                   torch::Tensor const& weight);
+void hy4_mla_bmm_f16_rdna2(torch::Tensor const& a, torch::Tensor const& b,
+                           torch::Tensor& out);
+void gather_lookback_rdna2(torch::Tensor lookback, torch::Tensor idx_mapping,
+                           torch::Tensor query_start_loc,
+                           torch::Tensor positions, torch::Tensor all_token_ids,
+                           int64_t num_reqs);
+torch::Tensor hy4_ihc_post_rdna2(torch::Tensor const& x,
+                                 torch::Tensor const& residual,
+                                 torch::Tensor const& post);
+std::vector<torch::Tensor> hy4_ihc_boundary_rdna2(
+    torch::Tensor const& residual, torch::Tensor const& prev_x,
+    torch::Tensor const& prev_post, torch::Tensor const& fn,
+    torch::Tensor const& hc_scale, torch::Tensor const& hc_base,
+    torch::Tensor const& rms_w, double rms_eps, double hc_eps,
+    double hc_magnitude);
+torch::Tensor hy4_ihc_head_rdna2(torch::Tensor const& x,
+                                 torch::Tensor const& fn,
+                                 torch::Tensor const& hc_scale,
+                                 torch::Tensor const& hc_base, double rms_eps,
+                                 double hc_eps);
+torch::Tensor engram_hash_ids_rdna2(
+    torch::Tensor input_ids, torch::Tensor token_map,
+    torch::Tensor query_start_loc, torch::Tensor seq_lens,
+    torch::Tensor lookback_token_ids, torch::Tensor multipliers,
+    torch::Tensor primes, torch::Tensor offsets, torch::Tensor visual_ids,
+    int64_t num_actual_tokens, int64_t pad_id, int64_t layout_pad_token_id,
+    int64_t dead_id);
+torch::Tensor engram_uva_lookup_dequant_norm_rdna2(
+    torch::Tensor weight_uva, c10::optional<torch::Tensor> scale_uva,
+    torch::Tensor hashes, int64_t head_start, int64_t head_end,
+    int64_t vocab_start, torch::Tensor gamma, double eps);
+torch::Tensor engram_gated_update_rdna2(
+    torch::Tensor hidden, torch::Tensor proj, torch::Tensor hashes,
+    torch::Tensor key_norm, torch::Tensor query_norm, torch::Tensor pre_gamma,
+    torch::Tensor hc_scales, double eps);
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor,
+           torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor,
+           torch::Tensor>
+indexpool_prepare_groups_rdna2(torch::Tensor keys, torch::Tensor positions,
+                               torch::Tensor tail, torch::Tensor tail_table,
+                               torch::Tensor query_start_loc,
+                               torch::Tensor seq_lens,
+                               int64_t num_actual_tokens, int64_t ratio);
+void indexpool_write_tails_rdna2(torch::Tensor keys, torch::Tensor positions,
+                                 torch::Tensor tail, torch::Tensor tail_table,
+                                 torch::Tensor query_start_loc,
+                                 torch::Tensor seq_lens);
+std::tuple<torch::Tensor, torch::Tensor> indexpool_quantize_query_rdna2(
+    torch::Tensor query, torch::Tensor head_weights, torch::Tensor positions,
+    torch::Tensor inv_freq, int64_t padded_heads, bool three, bool interleaved,
+    int64_t s0, int64_t s1, int64_t s2);
+void indexpool_pool_quantize_write_rdna2(
+    torch::Tensor values, torch::Tensor gates, torch::Tensor ape,
+    torch::Tensor norm_w, double eps, torch::Tensor group_positions,
+    torch::Tensor inv_freq, torch::Tensor cache, torch::Tensor table,
+    torch::Tensor owners, torch::Tensor groups, torch::Tensor active,
+    bool mx_scales, bool three, bool interleaved, int64_t s0, int64_t s1,
+    int64_t s2);
+void indexpool_expand_groups_rdna2(torch::Tensor logits, torch::Tensor upper,
+                                   int64_t budget, torch::Tensor logical,
+                                   torch::Tensor active, int64_t ratio,
+                                   torch::Tensor out);
+torch::Tensor sparse_mla_fp16_rdna2(
+    torch::Tensor q_nope, torch::Tensor q_pe, torch::Tensor kv_cache,
+    torch::Tensor block_table, torch::Tensor query_start_loc,
+    torch::Tensor seq_lens, c10::optional<torch::Tensor> topk_indices,
+    torch::Tensor attn_sink, double sm_scale, int64_t sliding_window,
+    int64_t num_actual_tokens);
+void dfly_prepare_inputs_rdna2(
+    torch::Tensor input_ids, torch::Tensor positions, torch::Tensor is_padding,
+    torch::Tensor query_start_loc, torch::Tensor seq_lens, torch::Tensor active,
+    torch::Tensor source_rows, torch::Tensor anchors,
+    torch::Tensor target_hidden_out,
+    c10::optional<torch::Tensor> mrope_positions,
+    torch::Tensor draft_idx_mapping, torch::Tensor out_temperature,
+    torch::Tensor out_seeds, torch::Tensor target_query_start_loc,
+    torch::Tensor target_positions, torch::Tensor idx_mapping,
+    torch::Tensor num_sampled, torch::Tensor num_rejected,
+    torch::Tensor last_sampled, torch::Tensor target_hidden,
+    c10::optional<torch::Tensor> mrope_delta, torch::Tensor temperature,
+    torch::Tensor seeds, torch::Tensor max_model_len, int64_t mask_token_id,
+    int64_t query_width, int64_t num_reqs, int64_t padded_batch);
+void dfly_write_query_slots_rdna2(torch::Tensor slot_mapping,
+                                  torch::Tensor positions, torch::Tensor active,
+                                  torch::Tensor block_table, int64_t block_size,
+                                  torch::Tensor max_model_len,
+                                  int64_t query_width, int64_t padded_batch,
+                                  int64_t pad_slot_id);
+void dfly_build_reuse_indices_rdna2(torch::Tensor out, torch::Tensor snapshots,
+                                    torch::Tensor layer_snapshot_slots,
+                                    torch::Tensor active,
+                                    torch::Tensor source_rows,
+                                    torch::Tensor anchors, int64_t target_topk,
+                                    int64_t local_window, int64_t query_width,
+                                    int64_t padded_batch);

@@ -88,8 +88,8 @@ def check_kernel_shapes(cfg: Inkling2LoopTextConfig) -> None:
         ("swa", cfg.swa_num_attention_heads, cfg.swa_num_key_value_heads),
         ("full", cfg.num_attention_heads, cfg.num_key_value_heads),
     ):
-        if nh % nkv or not 1 <= nh // nkv <= 4 or nh % 2:
-            problems.append(f"{name} heads {nh}/{nkv} (GQA group 1..4, even q heads)")
+        if nh % nkv or not 1 <= nh // nkv <= 4:
+            problems.append(f"{name} heads {nh}/{nkv} (GQA group 1..4)")
     if cfg.hidden_size % 8 or cfg.hidden_size > 4096:
         problems.append(f"hidden_size={cfg.hidden_size} (multiple of 8, at most 4096)")
     if cfg.loop_gate_rank % 2:
@@ -126,6 +126,7 @@ class Inkling2GlueWorkspace:
         max_tokens: int,
         device: torch.device | str,
         tp_size: int = 1,
+        hi2: bool = False,
         tap_dtype: torch.dtype = torch.float32,
     ) -> None:
         if max_tokens < 1:
@@ -224,6 +225,14 @@ class Inkling2GlueWorkspace:
         self.post_pad = torch.empty(1, **i32)
         self.route_counters = torch.zeros(chunk + 1, **i32)  # zero ONCE
         self.no_weights = torch.empty(0, **f32)
+        self.hi2 = hi2
+        if hi2:
+            # Pad width >= max(H, 128-aligned TP inter) so both w13 (H) and
+            # overlap-tiled w2 ((inter/128 + 1) * 128) fit cleanly.
+            inter_pad = ((inter + 127) // 128 + 1) * 128
+            self.f16["moe_x"] = torch.empty(chunk * K * max(H, inter_pad), **f16)
+            self.f16["moe_w2"] = torch.empty(chunk * K * H, **f16)
+            self.f32["moe_x_sc"] = torch.empty(chunk * K, **f32)
         # Reusable pinned host buffer + event for MoE expert offload route readback
         # (allocated lazily only when an offloaded MoE layer actually uses it).
         self._offload_host_ids: torch.Tensor | None = None
@@ -288,11 +297,18 @@ class Inkling2GlueWorkspace:
 
     # -- attention buffers --------------------------------------------------------
     def segment(self, name: str, n: int) -> torch.Tensor:
-        """fp16 ``[max_tokens, n]`` output buffer of one fused-projection segment."""
+        """fp16 ``[max_tokens, n]`` output buffer of one fused-projection segment.
+
+        Odd ``n`` (e.g. ``sink`` with ``nh=3`` at TP=8) is allocated with even row
+        stride ``n + (n & 1)`` so ``stride(0) % 2 == 0`` as required by
+        ``inkling2_attention``.
+        """
         key = (name, n)
         buf = self._segments.get(key)
         if buf is None:
-            buf = torch.empty(self.T, n, dtype=torch.float16, device=self.device)
+            stride = n + (n & 1)
+            alloc = torch.empty(self.T, stride, dtype=torch.float16, device=self.device)
+            buf = alloc[:, :n]
             self._segments[key] = buf
         return buf
 
@@ -385,6 +401,24 @@ class Inkling2GlueWorkspace:
             )
             self._moe_views[key] = views
         return views
+
+    def moe_hidden_view(self, tokens: int) -> torch.Tensor:
+        """``[tokens * top_k, H]`` w2 output scratch (fp16, preallocated)."""
+        return self.f16["moe_w2"][: tokens * self.K * self.H].view(
+            tokens * self.K, self.H
+        )
+
+    def moe_x_view(self, tokens: int, width: int) -> torch.Tensor:
+        """``[tokens * top_k, width]`` row-major view of the per-pair scratch."""
+        return self.f16["moe_x"][: tokens * self.K * width].view(tokens * self.K, width)
+
+    def moe_x_i8_view(self, rows: int, width: int) -> torch.Tensor:
+        """``[rows, width]`` row-major int8 view aliasing ``moe_x``."""
+        return self.f16["moe_x"].view(torch.int8)[: rows * width].view(rows, width)
+
+    def moe_x_sc_view(self, rows: int) -> torch.Tensor:
+        """``[rows]`` float32 activation-scale view of ``moe_x_sc``."""
+        return self.f32["moe_x_sc"][:rows]
 
     # -- per-step views ---------------------------------------------------------------
     def bind(self, T: int) -> SimpleNamespace:

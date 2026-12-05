@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Packed GGUF IQ4_NL PLE storage for pinned-host/UVA embeddings."""
+"""Packed GGUF PLE storage (IQ4_NL, Q8_0) for pinned-host/UVA embeddings."""
 
 from __future__ import annotations
 
@@ -13,40 +13,42 @@ from vllm.triton_utils import tl, triton
 from .ngram_embedding import Qwen4ExpPLEEmbeddingMethod
 
 
-class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
-    """Store exact IQ4_NL bytes and decode requested rows through UVA."""
+class _GGUFPLEEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
+    """Store a GGUF PLE table's exact bytes and decode requested rows via UVA."""
 
     lookup_dequantizes = True
+    FORMAT: str
+    GGML_TYPE: int
     BLOCK_VALUES = 32
-    BLOCK_BYTES = 18
-    LUT = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
+    BLOCK_BYTES: int
     CHUNK_BYTES = 8 << 20
 
     def __init__(self, payload: dict):
+        fmt = self.FORMAT
         required = {"path", "data_offset", "rows", "width", "type"}
         if not isinstance(payload, dict) or set(payload) != required:
-            raise ValueError("invalid GGUF IQ4_NL PLE payload descriptor")
+            raise ValueError(f"invalid GGUF {fmt} PLE payload descriptor")
         for key in ("data_offset", "rows", "width", "type"):
             value = payload[key]
             if not isinstance(value, int) or isinstance(value, bool):
                 raise ValueError(f"{key} must be an integer")
         if (
-            payload["type"] != 20
+            payload["type"] != self.GGML_TYPE
             or payload["data_offset"] < 0
             or payload["rows"] <= 0
             or payload["width"] <= 0
-            or payload["width"] % 32
+            or payload["width"] % self.BLOCK_VALUES
         ):
-            raise ValueError("invalid IQ4_NL payload type, bounds, or dimensions")
+            raise ValueError(f"invalid {fmt} payload type, bounds, or dimensions")
         self.payload = dict(payload)
         self.rows, self.width = payload["rows"], payload["width"]
-        self.row_bytes = self.width // 32 * 18
+        self.row_bytes = self.width // self.BLOCK_VALUES * self.BLOCK_BYTES
         self.payload_bytes = self.rows * self.row_bytes
         if not isinstance(payload["path"], (str, os.PathLike)):
             raise ValueError("payload path must be a filesystem path")
         self.path = os.fspath(payload["path"])
         if self.payload_bytes + payload["data_offset"] > os.path.getsize(self.path):
-            raise ValueError("IQ4_NL payload extends past end of file")
+            raise ValueError(f"{fmt} payload extends past end of file")
 
     def create_weights(
         self,
@@ -60,7 +62,9 @@ class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
     ):
         del input_size, output_size, params_dtype, extra_weight_attrs
         if input_size_per_partition != self.width:
-            raise ValueError("GGUF IQ4_NL width does not match PLE embedding width")
+            raise ValueError(
+                f"GGUF {self.FORMAT} width does not match PLE embedding width"
+            )
         n = sum(output_partition_sizes)
         for name, rows, cols, dtype in (
             ("weight", n, self.row_bytes, torch.uint8),
@@ -86,7 +90,9 @@ class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
             or end < start
             or end > self.rows
         ):
-            raise ValueError("GGUF IQ4_NL rows do not match model vocabulary shard")
+            raise ValueError(
+                f"GGUF {self.FORMAT} rows do not match model vocabulary shard"
+            )
         count = end - start
         if layer.weight.shape[0] < count or layer.weight.shape[1] != self.row_bytes:
             raise ValueError("allocated packed PLE storage does not match owned rows")
@@ -100,7 +106,9 @@ class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
                 f.seek(pos)
                 data = f.read(size)
                 if len(data) != size:
-                    raise ValueError("truncated IQ4_NL payload while reading rank rows")
+                    raise ValueError(
+                        f"truncated {self.FORMAT} payload while reading rank rows"
+                    )
                 flat_offset = count * self.row_bytes - remaining
                 dst.view(torch.uint8).view(-1)[flat_offset : flat_offset + size].copy_(
                     torch.frombuffer(bytearray(data), dtype=torch.uint8)
@@ -111,8 +119,16 @@ class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
     def lookup_dtype(self, layer):
         return layer.params_dtype
 
+    @staticmethod
+    def dequantize_rows(packed, width, dtype):
+        raise NotImplementedError
+
+    @staticmethod
+    def lookup_kernel():
+        raise NotImplementedError
+
     def embedding(self, layer, input_):
-        return _dequantize_gguf_iq4nl_rows(
+        return self.dequantize_rows(
             layer.weight[input_], self.width, layer.params_dtype
         )
 
@@ -121,7 +137,7 @@ class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
         return embeddings
 
     def lookup_from_pinned(self, layer, ids, output):
-        _lookup_gguf_iq4nl_from_pinned[(ids.numel(),)](
+        self.lookup_kernel()[(ids.numel(),)](
             layer._uva_weight,
             ids,
             output,
@@ -130,6 +146,56 @@ class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(Qwen4ExpPLEEmbeddingMethod):
             layer.shard_indices.org_vocab_end_index,
             BLOCK_D=triton.next_power_of_2(self.width),
         )
+
+
+class Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod(_GGUFPLEEmbeddingMethod):
+    """A GGUF IQ4_NL PLE table: per 32 values, an f16 scale and 16 code bytes."""
+
+    FORMAT = "IQ4_NL"
+    GGML_TYPE = 20
+    BLOCK_BYTES = 18
+    LUT = (-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113)
+
+    @staticmethod
+    def dequantize_rows(packed, width, dtype):
+        return _dequantize_gguf_iq4nl_rows(packed, width, dtype)
+
+    @staticmethod
+    def lookup_kernel():
+        return _lookup_gguf_iq4nl_from_pinned
+
+
+class Qwen4ExpPLEGGUFQ8_0EmbeddingMethod(_GGUFPLEEmbeddingMethod):
+    """A GGUF Q8_0 PLE table: per 32 values, an f16 scale and 32 int8 values."""
+
+    FORMAT = "Q8_0"
+    GGML_TYPE = 8
+    BLOCK_BYTES = 34
+
+    @staticmethod
+    def dequantize_rows(packed, width, dtype):
+        return _dequantize_gguf_q8_0_rows(packed, width, dtype)
+
+    @staticmethod
+    def lookup_kernel():
+        return _lookup_gguf_q8_0_from_pinned
+
+
+_GGUF_PLE_METHODS = {
+    m.GGML_TYPE: m
+    for m in (Qwen4ExpPLEGGUFIQ4NLEmbeddingMethod, Qwen4ExpPLEGGUFQ8_0EmbeddingMethod)
+}
+
+
+def gguf_ple_embedding_method(payload: dict) -> _GGUFPLEEmbeddingMethod:
+    """The PLE method for a GGUF payload's tensor type (IQ4_NL or Q8_0)."""
+    typ = payload.get("type") if isinstance(payload, dict) else None
+    if typ not in _GGUF_PLE_METHODS:
+        raise ValueError(
+            f"unsupported GGUF PLE payload type {typ!r}; supported: IQ4_NL (20), "
+            "Q8_0 (8)"
+        )
+    return _GGUF_PLE_METHODS[typ](payload)
 
 
 def _dequantize_gguf_iq4nl_rows(packed, width, dtype):
@@ -143,6 +209,41 @@ def _dequantize_gguf_iq4nl_rows(packed, width, dtype):
         dtype=torch.float32,
     )
     return (lut[idx.long()] * scale).reshape(*packed.shape[:-1], width).to(dtype)
+
+
+def _dequantize_gguf_q8_0_rows(packed, width, dtype):
+    blocks = packed.reshape(*packed.shape[:-1], width // 32, 34)
+    scale = blocks[..., :2].contiguous().view(torch.float16).to(torch.float32)
+    values = blocks[..., 2:].contiguous().view(torch.int8).to(torch.float32)
+    return (values * scale).reshape(*packed.shape[:-1], width).to(dtype)
+
+
+@triton.jit
+def _lookup_gguf_q8_0_from_pinned(
+    weight,
+    ids,
+    output,
+    WIDTH: tl.constexpr,
+    START: tl.constexpr,
+    END: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
+    row = tl.program_id(0)
+    token = tl.load(ids + row)
+    d = tl.arange(0, BLOCK_D)
+    owned = (token >= START) & (token < END)
+    valid = owned & (d < WIDTH)
+    local = tl.where(owned, token - START, 0).to(tl.int64)
+    offset = local * (WIDTH // 32 * 34) + (d // 32) * 34
+    scale_bits = tl.load(weight + offset.to(tl.int64), valid, other=0).to(tl.uint16) | (
+        tl.load(weight + (offset + 1).to(tl.int64), valid, other=0).to(tl.uint16) << 8
+    )
+    value = tl.load(weight + (offset + 2 + d % 32).to(tl.int64), valid, other=0)
+    value = value.to(tl.int8, bitcast=True).to(tl.float32)
+    scale = scale_bits.to(tl.float16, bitcast=True).to(tl.float32)
+    tl.store(
+        output + row * WIDTH + d, tl.where(valid, value * scale, 0.0), mask=d < WIDTH
+    )
 
 
 @triton.jit

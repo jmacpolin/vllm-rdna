@@ -59,6 +59,7 @@ tests/tools/test_config_validator.py  # logic covered by the validate-config pre
 
 # RDNA fork (gfx10/gfx11) tests: upstream Buildkite has no RDNA runners.
 tests/distributed/test_rdna_ar.py  # fork-only RDNA all-reduce, CPU unit test; not in CI
+tests/distributed/test_rdna_tp_dbo.py  # fork-only RDNA prefill TP-AR DBO CPU unit test; not in CI
 tests/distributed/test_rdna_ar_gpu.py  # requires RDNA (gfx10/11) GPU, not in CI
 tests/distributed/test_rdna_ar_gather_argmax_gpu.py  # requires 2-4 gfx10x GPUs and the rdna_ar HIP ops, not in CI
 tests/distributed/test_rdna_ar_allreduce_gpu.py  # requires 2-4 gfx10x GPUs and the rdna_ar HIP ops, not in CI
@@ -76,6 +77,7 @@ tests/models/inkling2_loop/test_dspark_oracle.py  # fork-only Inkling-2 DSpark f
 tests/models/inkling2_loop/test_dspark_verifier.py  # fork-only exact-probability enumeration gate for the DSpark rejection path on a tiny vocabulary (CPU oracle + HIP rejection sampler on gfx1030); not in CI
 tests/models/inkling2_loop/test_dspark_target_taps.py  # fork-only Inkling-2 target tap hook (entry block states of the selected layer visits + final output) on the tiny checkpoints, CPU unit test; not in CI
 tests/models/inkling2_loop/test_dspark_tp.py  # fork-only Inkling-2 DSpark draft under tensor parallelism (vocabulary-shard geometry and the sampled-draft refusal on the CPU; thread-emulated TP=2/4 draft vs the single-rank draft on gfx1030); not in CI
+tests/models/inkling2_loop/test_hi2_tp8_parity.py  # fork-only Inkling-2 HI2 TP=8 parity (nh=3 odd q-heads + inter=144 8-rank MoE sum) on gfx1030; not in CI
 tests/models/inkling2_loop/test_serving_path_cpu.py  # fork-only Inkling-2 native-path selection, kernel shape gate, conv-state write rule, attention-workspace bound sweep and MoE scratch (no GPU needed); not in CI
 tests/models/inkling2_loop/test_serving_path_gpu.py  # fork-only Inkling-2 native HIP serving path vs its torch reference path on gfx1030 (layer-by-layer teacher forced, paged scenarios, prefix cache, no-allocation forward); skipped off-GPU, not in CI
 tests/models/inkling2_loop/test_serving_path_graph_gpu.py  # fork-only Inkling-2 FULL HIP-graph capture/replay of the native forward vs the eager step on gfx1030 (padded batches with poisoned padding, frozen split-K, fp16-CAS noise bound); skipped off-GPU, not in CI
@@ -131,6 +133,7 @@ tests/model_executor/layers/fused_moe/test_rdna_expert_stats.py  # fork-only opt
 tests/model_executor/layers/fused_moe/test_rdna_eplb_stats.py  # fork-only opt-in lean-EPLB load counters (CPU collector and AST zero-cost-off checks, GPU parity tests need a gfx10 GPU), not in CI
 tests/models/qwen4_exp/test_amd_mono_rdna2_w4a8.py  # fork-only mono next to the W4A8 MoE prefill (meta-tensor layout, dispatch), CPU unit test; not in CI
 tests/models/qwen4_exp/test_hc_ops_rdna2.py  # requires RDNA (gfx10/11) GPU for the fused HC ops, not in CI
+tests/models/qwen4_exp/test_dense_int8_dequant_rdna2.py  # requires gfx10x RDNA GPU and the compiled dequant_i8_f16_rdna2 op, not in CI
 tests/models/qwen4_exp/test_hc_prefill_rdna2.py  # requires RDNA (gfx10/11) GPU for the fused HC prefill, not in CI
 tests/models/qwen4_exp/test_se_rdna2.py  # requires RDNA (gfx10/11) GPU for the fused shared-expert kernels, not in CI
 tests/models/qwen4_exp/test_pr221_hip_prefill_rdna2.py  # requires RDNA (gfx10/11) GPU for PR #221 W8A8/HC/MTP-MoE/QSA-pipe reference tests, not in CI
@@ -141,6 +144,7 @@ tests/models/qwen4_exp/test_ple_amd.py  # requires RDNA (gfx10/11) GPU for the f
 tests/models/qwen4_exp/test_amd_mono_rdna2_kernels.py  # requires gfx10x RDNA GPU and compiled MonoKernel ops, not available in Buildkite
 tests/platforms/test_rocm_amdsmi_index.py  # fork-only ROCm device-index mapping, CPU unit test; not in CI
 tests/models/qwen4_exp/test_ple_pinned_table.py  # fork-only gfx10x pinned PLE table allocation, CPU unit test; not in CI
+tests/models/qwen4_exp/test_mono_layout_warning_leak.py  # fork-only MonoLayer warning_once traceback leak check, CPU unit test; not in CI
 tests/platforms/test_rocm_capability_alias_config.py  # fork-only gfx10xx capability-alias checks (config), CPU unit test on a patched platform; not in CI
 tests/platforms/test_rocm_capability_alias_nvidia_only.py  # fork-only gfx10xx capability-alias checks (NVIDIA-only kernels/models), CPU unit test on a patched platform; not in CI
 tests/platforms/test_rocm_capability_alias_triton_tuning.py  # fork-only gfx10xx capability-alias checks (Triton launch tuning), CPU unit test on a patched platform; not in CI

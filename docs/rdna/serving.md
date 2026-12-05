@@ -30,6 +30,7 @@ ROCm variables, `VLLM_*`, `HSA_*`, `NCCL_*` / `RCCL_*`, and vLLM serve flags bel
 | Flash-Next AWQ, plain decode, 262144 context | [`flashnext-mtp0`](../../tools/rdna/recipes/flashnext-mtp0.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Flash-Next AWQ, MTP=2 | [`flashnext-mtp2`](../../tools/rdna/recipes/flashnext-mtp2.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Flash-Next UD-Q4_K_XL GGUF, plain decode, text only (needs `GGUF_DIR`) | [`flashnext-gguf-mtp0`](../../tools/rdna/recipes/flashnext-gguf-mtp0.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
+| Qwen4-35B-A3B Q8_0 GGUF (Unsloth), plain decode, text only, not yet booted (needs `GGUF_DIR`) | [`qwen4-35b-gguf-q8-tp4`](../../tools/rdna/recipes/qwen4-35b-gguf-q8-tp4.env) | TP=4 | `127.0.0.1:18320`, name `qwen4-35b-a3b` |
 | Flash-Next AWQ, lossy LeapQuant GDN, 512-token blocks, MTP=2 + MonoKernel | [`flashnext-leapquant-mtp2`](../../tools/rdna/recipes/flashnext-leapquant-mtp2.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Flash-Next AWQ + Inco DFlash2 | [`flashnext-dflash2`](../../tools/rdna/recipes/flashnext-dflash2.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Flash-Next AWQ on 3 cards, no MTP | [`flashnext-pp3`](../../tools/rdna/recipes/flashnext-pp3.env) | TP=1, PP=3 | `127.0.0.1:18096`, name `flash-next` |
@@ -118,7 +119,8 @@ These are shell variables in the `.env` files. They become flags. They are not e
 | `PLE_QUANT_DIR` | Directory of an INT4 PLE table (`META.json` required). | Required for `PLE=int4` and `PLE=int4-disk`. |
 | `TUNED_CONFIG` | `1` sets `VLLM_TUNED_CONFIG_FOLDER` to `<repo>/tuned-moe`. | On for the AWQ MoE recipes. Off for `flashnext-exl3` (those configs are the W4A16 MoE path). |
 | `ALLOC_CONF` | `expandable_segments` true, false, or `auto` (false when the PLE sidecar is on). | `full` uses `auto`. |
-| `REQUIRED_VARS` | Names that must already be set or the launch stops. | `flashnext-gguf-mtp0` sets `GGUF_DIR`. |
+| `REQUIRED_VARS` | Names that must already be set or the launch stops. | |
+| `GGUF_LOAD_FORMAT` | A GGUF checkpoint's loader. The launcher passes `--load-format` and `--model-loader-extra-config {"gguf_dir": GGUF_DIR}` itself, outside `EXTRA_ARGS` (a caller's `EXTRA_ARGS`, such as an API key, replaces the recipe's), and requires `GGUF_DIR`. `MODEL` stays the HF folder with the config and tokenizer. | `flashnext-gguf-mtp0` and `qwen4-35b-gguf-q8-tp4` set `qwen4exp_gguf`. |
 
 ### `FEATURES` tokens
 
@@ -222,13 +224,22 @@ The only difference between the two files is `MTP=0` versus `MTP=2`. The recipe 
 
 ### `flashnext-gguf-mtp0`
 
-Flash-Next from the Unsloth `UD-Q4_K_XL` GGUF (104 GiB, four shards), TP=4, `MTP=0` (the file has no MTP head), text only. `SERVE_ENTRY=api`, `HOST=127.0.0.1`, `PORT=18096`, `SERVED_NAME=flash-next`. `MAXLEN=32768`, `KV=2147483648` (22 GiB of weights per card, 127,875 KV tokens), `SEQS=8`, `MAXBAT=2048`, `BLOCK_SIZE=1024`. Features: `prefix-caching mamba-align language-model-only`; no `expert-parallel`, no vision. `EXTRA_ARGS` passes `--load-format qwen4exp_gguf --model-loader-extra-config {"gguf_dir": ...}`; the recipe builds it from `GGUF_DIR` (`REQUIRED_VARS`). `MODEL` is a directory with the model's HF `config.json`, tokenizer files and chat template, not the GGUF.
+Flash-Next from the Unsloth `UD-Q4_K_XL` GGUF (104 GiB, four shards), TP=4, `MTP=0` (the file has no MTP head), text only. `SERVE_ENTRY=api`, `HOST=127.0.0.1`, `PORT=18096`, `SERVED_NAME=flash-next`. `MAXLEN=32768`, `KV=2147483648` (22 GiB of weights per card, 127,875 KV tokens), `SEQS=8`, `MAXBAT=2048`, `BLOCK_SIZE=1024`. Features: `prefix-caching mamba-align language-model-only`; no `expert-parallel`, no vision. `GGUF_LOAD_FORMAT=qwen4exp_gguf`: the launcher passes `--load-format qwen4exp_gguf --model-loader-extra-config {"gguf_dir": ...}` from `GGUF_DIR`, which it requires. `MODEL` is a directory with the model's HF `config.json`, tokenizer files and chat template, not the GGUF.
 
 It needs the plugin fork `opengfx1030/vllm-gguf-plugin` (branch `rdna_extras`), built for gfx1030; the container image has it. With the PyPI plugin it still runs, correctly but with a 2.6x slower 16k prefill. Measured on 4x V620: PPL 4.80, 1k c=1 ITL 20.3 ms, 16k c=1 TTFT 8.2 s, 1k/512 c=8 186.9 tok/s. Setup, the three plugin kernel defects and the full table: [`docs/rdna2/gguf-flashnext-2026-11-16.md`](../rdna2/gguf-flashnext-2026-11-16.md).
 
 ```bash
 MODEL=/path/to/hf-config-dir GGUF_DIR=/path/to/UD-Q4_K_XL VENV=/path/to/venv \
   bash tools/rdna/serve_rdna.sh RECIPE=flashnext-gguf-mtp0
+```
+
+### `qwen4-35b-gguf-q8-tp4`
+
+Qwen4-35B-A3B from Unsloth's `Q8_0` GGUF (`unsloth/Qwen4-35B-A3B-GGUF`, two shards, 55.9 GiB), TP=4, `MTP=0`, text only. **Not yet booted on a V620.** Sources `flashnext-gguf-mtp0` (the `qwen4exp_gguf` loader, its features and RDNA switches) and sets `SERVED_NAME=qwen4-35b-a3b`, `PORT=18320`, `MAXLEN=262144`, `KV=4026531840` (as `qwen4-35b-tp4`) and `PLE=bf16`, which here only means no sidecar: the file's own Q8_0 n-gram table (20.3 GiB) is pinned in host RAM. About 9.3 GiB of weights a card. `MODEL` is the `Qwen/Qwen4-35B-A3B` folder (its config, read as Qwen4Exp's, and `tokenizer-compat/`); `GGUF_DIR` the `Q8_0/` folder with only the two shards. The file merges four layer tensors that Flash-Next's GGUF kept apart and carries the MTP layer, which is not read; the check of the file against the BF16 checkpoint: [`docs/rdna2/gguf-qwen4-35b-2026-12-04.md`](../rdna2/gguf-qwen4-35b-2026-12-04.md).
+
+```bash
+MODEL=/path/to/Qwen/Qwen4-35B-A3B GGUF_DIR=/path/to/Qwen4-35B-A3B-GGUF/Q8_0 VENV=/path/to/venv \
+  bash tools/rdna/serve_rdna.sh RECIPE=qwen4-35b-gguf-q8-tp4
 ```
 
 ### `flashnext-dflash2`
@@ -384,4 +395,5 @@ To restore the defaults, remove both files, run
 - [`docs/rdna2/inkling2-serving.md`](../rdna2/inkling2-serving.md) — Inkling-2-Mini at TP=1, 2 and 4: switches, memory, long context, measured tables.
 - [`docs/rdna2/README.md`](../rdna2/README.md) — index of every RDNA2 note, guide or dated record.
 - [`docs/rdna2/gguf-flashnext-2026-11-16.md`](../rdna2/gguf-flashnext-2026-11-16.md) — GGUF Flash-Next: plugin fork, the MMQ expert-bound defect, measurements.
+- [`docs/rdna2/gguf-qwen4-35b-2026-12-04.md`](../rdna2/gguf-qwen4-35b-2026-12-04.md) — Qwen4-35B-A3B Q8_0 GGUF: merged layer tensors, the MTP layer, the Q8_0 n-gram table, the check against the BF16 checkpoint.
 - [gfx1030 wiki](https://blivioniag.github.io/gfx1030-wiki/) — host setup, the ROCm pin, and the published images.
