@@ -765,7 +765,7 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
     ) -> nn.Module:
         target_device = torch.device(vllm_config.device_config.device)
         archs = getattr(model_config, "architectures", None) or []
-        if "Qwen4ExpMTP" in archs:
+        if "Qwen4ExpMTP" in archs or "Qwen4MoeMTP" in archs:
             return self._load_mtp_draft_model(
                 vllm_config, model_config, target_device, prefix
             )
@@ -782,7 +782,13 @@ class Qwen4ExpGGUFModelLoader(BaseModelLoader):
             )
         mm_cfg = getattr(model_config, "multimodal_config", None)
         if (
-            "Qwen4ExpForConditionalGeneration" in archs
+            any(
+                a in archs
+                for a in (
+                    "Qwen4ExpForConditionalGeneration",
+                    "Qwen4MoeForConditionalGeneration",
+                )
+            )
             and mm_cfg is not None
             and not mm_cfg.language_model_only
             and not self.mm_safetensors_dir

@@ -33,7 +33,7 @@ from vllm.config.utils import (
 from vllm.logger import init_logger
 from vllm.platforms import CpuArchEnum, current_platform
 from vllm.tasks import PoolingTask, ScoreType, SupportedTask
-from vllm.transformers_utils import qwen4_moe_alias
+from vllm.transformers_utils import qwen4_moe_tokenizer
 from vllm.transformers_utils.config import (
     ConfigFormat,
     checkpoint_has_lm_head,
@@ -620,10 +620,10 @@ class ModelConfig:
         requested_revision = self.revision
         self.model = maybe_model_redirect(self.model)
         # The tokenizer is consistent with the model by default. (A local Qwen4-35B-A3B
-        # read as Qwen4Exp takes the HF tokenizer it ships for other engines:
-        # transformers_utils/qwen4_moe_alias.py.)
+        # takes the HF tokenizer it ships for other engines:
+        # transformers_utils/qwen4_moe_tokenizer.py.)
         if self.tokenizer is None:
-            self.tokenizer = qwen4_moe_alias.compat_tokenizer(self.model) or self.model
+            self.tokenizer = qwen4_moe_tokenizer.compat_tokenizer(self.model) or self.model
         if self.tokenizer_revision is None:
             self.tokenizer_revision = self.revision
         self.tokenizer = maybe_model_redirect(self.tokenizer)
