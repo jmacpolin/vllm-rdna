@@ -623,7 +623,9 @@ class ModelConfig:
         # takes the HF tokenizer it ships for other engines:
         # transformers_utils/qwen4_moe_tokenizer.py.)
         if self.tokenizer is None:
-            self.tokenizer = qwen4_moe_tokenizer.compat_tokenizer(self.model) or self.model
+            self.tokenizer = (
+                qwen4_moe_tokenizer.compat_tokenizer(self.model) or self.model
+            )
         if self.tokenizer_revision is None:
             self.tokenizer_revision = self.revision
         self.tokenizer = maybe_model_redirect(self.tokenizer)
