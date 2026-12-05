@@ -53,6 +53,16 @@ at::Tensor gemm_w8a8_i8_rdna2(const at::Tensor& x, const at::Tensor& w_i8,
                               const std::optional<at::Tensor>& w_colsum,
                               bool asym,
                               const std::optional<at::Tensor>& shift);
+void gemm_w8a8_i8_prequant_rdna2(const at::Tensor& x_i8, const at::Tensor& x_sc,
+                                 const at::Tensor& w_i8,
+                                 const at::Tensor& w_scale_f32, at::Tensor& out,
+                                 int64_t out_col_off, int64_t design);
+void gemm_w8a8_i8_prequant_multiseg_rdna2(const at::Tensor& x_i8_all,
+                                          const at::Tensor& x_sc_all,
+                                          const at::Tensor& w_i8,
+                                          const at::Tensor& w_scale_f32,
+                                          at::Tensor& out, int64_t end0,
+                                          int64_t end1);
 at::Tensor rdna_hc_up_gate_mix_prefill_i8(
     const at::Tensor& dai, const at::Tensor& w_up_i8,
     const at::Tensor& w_up_scale, const at::Tensor& xn, int64_t lora_rank,
@@ -318,7 +328,8 @@ int64_t rdna_ar_fast_calls(int64_t handle);
 // the RDNA_ATTN backend (vllm/v1/attention/backends/rdna_attn.py) for
 // decode (split-K) and prefill (paged varlen). Each op writes the attention
 // output into `out` ([num_tokens, H_q, D] fp16, contiguous, like Q) and
-// scales Q.K^T by `scale`. Definitions live in fa_rdna2.cu.
+// scales Q.K^T by `scale`. Definitions live in
+// fa_rdna2_{decode,prefill,int4,cache,legacy}.cu.
 void fa_rdna2_decode_paged(torch::Tensor Q, torch::Tensor key_cache,
                            torch::Tensor value_cache, torch::Tensor block_table,
                            torch::Tensor seq_lens, int64_t block_size,
@@ -1140,18 +1151,6 @@ void sparse_mla_prefill_rdna2(
     torch::Tensor attn_sink,  // [H] fp32 or empty
     torch::Tensor out);
 
-void reshape_and_cache_int8_rdna2(
-    torch::Tensor key,          // [num_tokens, H_kv, D] fp16
-    torch::Tensor value,        // [num_tokens, H_kv, D] fp16
-    torch::Tensor kv_cache,     // [2, num_blocks, H_kv, D + 4, block_size] int8
-    torch::Tensor slot_mapping  // [num_tokens] int32 (-1 = skip)
-);
-
-void reshape_and_cache_flash_rdna2(torch::Tensor key, torch::Tensor value,
-                                   torch::Tensor key_cache,
-                                   torch::Tensor value_cache,
-                                   torch::Tensor slot_mapping);
-
 void gdn_decode_rdna2(
     torch::Tensor mixed_qkv,          // [B, 2*H*K + HV*V] fp16
     torch::Tensor a,                  // [B, HV] fp16
@@ -1173,7 +1172,8 @@ void causal_conv1d_update_rdna2(
     torch::Tensor bias,                // [dim] fp16 or undefined
     torch::Tensor out,                 // [batch, dim, 1] fp16
     torch::Tensor conv_state_indices,  // [batch] int32
-    bool silu_activation);
+    bool silu_activation,
+    int64_t null_block_id);  // padding slot: zero row, no state access; -1 none
 
 // causal_conv1d_update for AMD RDNA2 (gfx1030), varlen / speculative-decoding
 // path (the IS_VARLEN / IS_SPEC_DECODING cases of the Triton kernel). Per
@@ -2041,6 +2041,26 @@ void hi2_moe_forward_a8_rdna2(
     int64_t hidden_dim, int64_t k13, int64_t k2, double gate_cap, double up_cap,
     int64_t act_mode, torch::Tensor act_i8, torch::Tensor act_sc,
     torch::Tensor inter_f16, torch::Tensor out);
+void hi2v5_transform_i8_rdna2(torch::Tensor x, torch::Tensor inv_col_scale,
+                              int64_t col_seed, int64_t col_off, int64_t rot_in,
+                              torch::Tensor out_i8, torch::Tensor out_sc);
+void hi2v5_transform_i8_batched_rdna2(torch::Tensor x,
+                                      torch::Tensor inv_col_scales,
+                                      int64_t col_seed, int64_t col_off,
+                                      int64_t rot_in, torch::Tensor out_i8,
+                                      torch::Tensor out_sc);
+void hi2v5_dense_gemm_a8_rdna2(torch::Tensor x_i8, torch::Tensor x_sc,
+                               torch::Tensor codes, torch::Tensor block_off,
+                               torch::Tensor block_nbits,
+                               torch::Tensor row_scale, torch::Tensor cb2_i8,
+                               torch::Tensor cb3_i8, torch::Tensor cb4_i8,
+                               torch::Tensor out, int64_t out_col_off = 0);
+void hi2v5_int8row_lookup_rdna2(torch::Tensor weight_i8,
+                                torch::Tensor scale_f16, torch::Tensor ids,
+                                torch::Tensor out, int64_t start = 0,
+                                int64_t end = -1);
+void hi2v5_gate_sigmoid_mul_rdna2(torch::Tensor x, torch::Tensor gate_weight,
+                                  torch::Tensor out);
 
 // FITQ RDNA2 (gfx1030) kernels (csrc/rocm/fitq_rdna2.cu).
 void fitq_decode_tiles_rdna2(torch::Tensor streams, int64_t code_id,
