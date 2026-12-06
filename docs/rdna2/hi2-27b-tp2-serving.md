@@ -124,7 +124,7 @@ other recipe that sets one:
 | `27b-awq` | `VLLM_FA_RDNA2_UNFUSED_PREFILL`, `VLLM_RDNA_GEMMA_RESIDUAL_DIRECT`, `VLLM_RDNA_GDN_DECODE_INPLACE`, `VLLM_RDNA_LM_HEAD_GEMV_MAX_M` | 0de9c3d502 |
 | `27b-awq-tp2-w4a16`, and the recipes that source it (the other `27b-awq-tp2-*` and `27b-awq-tp1-rust`) | the same, and `TUNABLEOP_PREFER` (at TP=2 the same model has the same per-rank GEMM shapes) | f9e383304d |
 | `qwen4-35b-mtp0`, and the recipes that source it (`qwen4-35b-tp4`, `qwen4-35b-hi2-tp4`) | `VLLM_RDNA_GDN_DECODE_INPLACE` | #264 |
-| `qwen4-35b-mtp2` | `VLLM_RDNA_GDN_DECODE_INPLACE`; `VLLM_RDNA_LM_HEAD_GEMV_MAX_M=16`, its own value for its 3 to 24 verify rows | #264 |
+| `qwen4-35b-mtp2`, and the recipes that source it (`qwen4-35b-hi2-tp1`, `qwen4-35b-hi2-tp2`) | `VLLM_RDNA_GDN_DECODE_INPLACE`; `VLLM_RDNA_LM_HEAD_GEMV_MAX_M=16`, its own value for its 3 to 24 verify rows | #264 |
 
 The adopters set the table's default unless the list above gives their own value.
 
