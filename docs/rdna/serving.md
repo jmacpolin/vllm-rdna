@@ -31,6 +31,7 @@ ROCm variables, `VLLM_*`, `HSA_*`, `NCCL_*` / `RCCL_*`, and vLLM serve flags bel
 | Flash-Next AWQ, MTP=2 | [`flashnext-mtp2`](../../tools/rdna/recipes/flashnext-mtp2.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Flash-Next UD-Q4_K_XL GGUF, plain decode, text only (needs `GGUF_DIR`) | [`flashnext-gguf-mtp0`](../../tools/rdna/recipes/flashnext-gguf-mtp0.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Qwen4-35B-A3B Q8_0 GGUF (Unsloth), plain decode, text only, not yet booted (needs `GGUF_DIR`) | [`qwen4-35b-gguf-q8-tp4`](../../tools/rdna/recipes/qwen4-35b-gguf-q8-tp4.env) | TP=4 | `127.0.0.1:18320`, name `qwen4-35b-a3b` |
+| Qwen4-35B-A3B HI2 v5.0 4.26 bpw (BlivionIaG), plain decode, 262144 context, text only, not yet booted on this tree | [`qwen4-35b-hi2-tp4`](../../tools/rdna/recipes/qwen4-35b-hi2-tp4.env) | TP=4, EP=4 | `127.0.0.1:18120`, name `qwen4-35b-a3b-hi2` |
 | Flash-Next AWQ, lossy LeapQuant GDN, 512-token blocks, MTP=2 + MonoKernel | [`flashnext-leapquant-mtp2`](../../tools/rdna/recipes/flashnext-leapquant-mtp2.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Flash-Next AWQ + Inco DFlash2 | [`flashnext-dflash2`](../../tools/rdna/recipes/flashnext-dflash2.env) | TP=4 | `127.0.0.1:18096`, name `flash-next` |
 | Flash-Next AWQ on 3 cards, no MTP | [`flashnext-pp3`](../../tools/rdna/recipes/flashnext-pp3.env) | TP=1, PP=3 | `127.0.0.1:18096`, name `flash-next` |
@@ -235,11 +236,20 @@ MODEL=/path/to/hf-config-dir GGUF_DIR=/path/to/UD-Q4_K_XL VENV=/path/to/venv \
 
 ### `qwen4-35b-gguf-q8-tp4`
 
-Qwen4-35B-A3B from Unsloth's `Q8_0` GGUF (`unsloth/Qwen4-35B-A3B-GGUF`, two shards, 55.9 GiB), TP=4, `MTP=0`, text only. **Not yet booted on a V620.** Sources `flashnext-gguf-mtp0` (the `qwen4exp_gguf` loader, its features and RDNA switches) and sets `SERVED_NAME=qwen4-35b-a3b`, `PORT=18320`, `MAXLEN=262144`, `KV=4026531840` (as `qwen4-35b-tp4`) and `PLE=bf16`, which here only means no sidecar: the file's own Q8_0 n-gram table (20.3 GiB) is pinned in host RAM. About 9.3 GiB of weights a card. `MODEL` is the `Qwen/Qwen4-35B-A3B` folder (its config, read as Qwen4Exp's, and `tokenizer-compat/`); `GGUF_DIR` the `Q8_0/` folder with only the two shards. The file merges four layer tensors that Flash-Next's GGUF kept apart and carries the MTP layer, which is not read; the check of the file against the BF16 checkpoint: [`docs/rdna2/gguf-qwen4-35b-2026-12-04.md`](../rdna2/gguf-qwen4-35b-2026-12-04.md).
+Qwen4-35B-A3B from Unsloth's `Q8_0` GGUF (`unsloth/Qwen4-35B-A3B-GGUF`, two shards, 55.9 GiB), TP=4, `MTP=0`, text only. **Not yet booted on a V620.** Sources `flashnext-gguf-mtp0` (the `qwen4exp_gguf` loader, its features and RDNA switches) and sets `SERVED_NAME=qwen4-35b-a3b`, `PORT=18320`, `MAXLEN=262144`, `KV=4026531840` (`flashnext-mtp0`'s) and `PLE=bf16`, which here only means no sidecar: the file's own Q8_0 n-gram table (20.3 GiB) is pinned in host RAM. About 9.3 GiB of weights a card. `MODEL` is the `Qwen/Qwen4-35B-A3B` folder (its config, read by upstream's `qwen4_moe` configs, and `tokenizer-compat/`); `GGUF_DIR` the `Q8_0/` folder with only the two shards. The file merges four layer tensors that Flash-Next's GGUF kept apart and carries the MTP layer, which is not read; the check of the file against the BF16 checkpoint: [`docs/rdna2/gguf-qwen4-35b-2026-12-04.md`](../rdna2/gguf-qwen4-35b-2026-12-04.md).
 
 ```bash
 MODEL=/path/to/Qwen/Qwen4-35B-A3B GGUF_DIR=/path/to/Qwen4-35B-A3B-GGUF/Q8_0 VENV=/path/to/venv \
   bash tools/rdna/serve_rdna.sh RECIPE=qwen4-35b-gguf-q8-tp4
+```
+
+### `qwen4-35b-hi2-tp4`
+
+Qwen4-35B-A3B in HI2 v5.0 (`BlivionIaG/Qwen4-35B-A3B-HI2-4bpw`, 11 shards, 39.9 GiB, 4.26 bpw), TP=4 with expert parallelism, `MTP=0`, text only. **Not yet booted on this tree**; the quantizer's model card reports 51.6 tok/s single-stream decode and 15,176 tok/s prefill on 4x V620 at TP=4, KLD 0.039 against BF16. Sources `qwen4-35b-mtp0` (upstream's BF16 recipe for this model: its native HIP GDN, QSA, fused HC and shared-expert switches) and sets `SERVED_NAME=qwen4-35b-a3b-hi2` and `MAXLEN=262144` (10 KiB of KV cache a token a rank, so 2.5 GiB for one full request; `KV=auto`). The quantized linears run on the HI2 v5 runtime (A8 kernels, per-token INT8 activations), about 5 GiB of weights a card. `embed_tokens` and the n-gram table are int8row row tables: with `PLE=bf16` (no sidecar) the table is pinned in host RAM (19.4 GiB) and read on the GPU through UVA; `PLE=hi2-disk` leaves it in the checkpoint's files for the CPU sidecar to mmap. The tokenizer is the checkpoint's `tokenizer-compat/`, picked when no `--tokenizer` is given.
+
+```bash
+MODEL=/path/to/Qwen4-35B-A3B-HI2-4bpw VENV=/path/to/venv \
+  bash tools/rdna/serve_rdna.sh RECIPE=qwen4-35b-hi2-tp4
 ```
 
 ### `flashnext-dflash2`

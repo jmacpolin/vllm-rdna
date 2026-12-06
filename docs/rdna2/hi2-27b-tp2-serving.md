@@ -71,20 +71,21 @@ What a good boot logs (each line is printed once by a worker or the launcher):
 
 ## Switches
 
-Every switch is off in the code (no other recipe, model or backend sees any of them) and on
-in `27b-hi2-tp2` and `27b-hi2-tp2-mtp2`. The first column is what the recipes set, the last
-column the one-line opt-out. `tests/tools/rdna/test_hi2_recipe_defaults.py` reads this table
-and fails when a recipe and the table disagree, or when an opt-out does not win over the
-recipe (on the command line and in the caller's environment). Effects are scoreboard arms
+Every switch is off in the code and on in `27b-hi2-tp2` and `27b-hi2-tp2-mtp2`. The first
+column is what the recipes set, the last column the one-line opt-out.
+`tests/tools/rdna/test_hi2_recipe_defaults.py` reads this table and fails when a recipe and
+the table disagree, or when an opt-out does not win over the recipe (on the command line and
+in the caller's environment). Effects are scoreboard arms
 against the flags-off `base` arm (the last row: against `final-a2`, which has the other
-seven on), see [Measured results](#measured-results).
+seven on), see [Measured results](#measured-results). Other recipes that set some of these
+switches are listed under [Adopted by other recipes](#adopted-by-other-recipes).
 
 | Recipe default | What it does | Measured effect | Opt-out |
 | --- | --- | --- | --- |
 | `RDNA_HINT_FLEX_GEMV=auto` | Decode GEMV for 2 to 48 rows (c >= 2 and the MTP verify step) runs the v2 kernel, which reads each weight once for all rows; one row keeps v1. Not batch-invariant: a token decoded alone and in a batch can differ by one fp16 ulp in a logit (`v2` is invariant, about 3% slower at c=1). | arm `gemv`: 1k/512 c=8 92.5 to 117.8 tok/s (x1.27), decode 13.8 to 18.8 tok/s per request, ITL p99 63.4 to 45.1 ms; 16k/1k c=8 x1.05; c=1 unchanged | `RDNA_HINT_FLEX_GEMV=v1` |
 | `VLLM_FA_RDNA2_UNFUSED_PREFILL=1` | Prefill attention (head_dim 256, fp16 KV) runs as two rocBLAS GEMMs and an in-place softmax per query block instead of the flash kernel. Decode, verify steps, chunks under 64 query rows and sequences whose scratch would exceed 768 MiB keep the flash kernel. fp16 scores. | arm `attn`: TTFT 16k/1k c=1 30.54 to 24.64 s, 32k/2k c=1 75.75 to 53.22 s, 16k/1k c=8 97.14 to 79.33 s; 1k cells and decode unchanged | `VLLM_FA_RDNA2_UNFUSED_PREFILL=0` |
 | `VLLM_RDNA_GEMMA_RESIDUAL_DIRECT=1` | Gemma-style RMSNorm with a residual uses a cached fp16 scale and one in-place fused add-norm kernel (6 launches become 1, 128 calls per step). | arm `residual`: 1k/512 c=1 33.0 to 35.3 tok/s (x1.07), c=8 x1.02; decode 36.5 to 39.3 tok/s per request; outputs at the boot-to-boot floor | `VLLM_RDNA_GEMMA_RESIDUAL_DIRECT=0` |
-| `VLLM_RDNA_GDN_DECODE_INPLACE=1` | GDN decode of a pure non-speculative batch runs on the paged conv and SSM state in place: no per-layer state arenas (13 or 16 launches per GDN layer become 3). The arenas are 0.65 GiB per rank at MTP=0 and about 1.8 GiB at MTP=2 [derived]. Needs `VLLM_CAUSAL_CONV1D_RDNA2_UPDATE=0` (the recipes set it); otherwise it logs a warning and keeps the arenas. | arm `gdnglue`: 1k/512 c=1 33.0 to 37.1 tok/s (x1.12), c=8 x1.08; decode 36.5 to 41.6 tok/s per request; outputs at the floor; `Model loading took` 7.46 to 6.79 GiB | `VLLM_RDNA_GDN_DECODE_INPLACE=0` |
+| `VLLM_RDNA_GDN_DECODE_INPLACE=1` | GDN decode of a pure non-speculative batch runs on the paged conv and SSM state in place: no per-layer state arenas (13 or 16 launches per GDN layer become 3). The arenas are 0.65 GiB per rank at MTP=0 and about 1.8 GiB at MTP=2 [derived]. Measured with the Triton conv1d update (`VLLM_CAUSAL_CONV1D_RDNA2_UPDATE=0`, which the recipes keep). Until #264 it required that update and otherwise warned and kept the arenas; both conv updates now skip NULL slots. | arm `gdnglue`: 1k/512 c=1 33.0 to 37.1 tok/s (x1.12), c=8 x1.08; decode 36.5 to 41.6 tok/s per request; outputs at the floor; `Model loading took` 7.46 to 6.79 GiB | `VLLM_RDNA_GDN_DECODE_INPLACE=0` |
 | `RDNA_HINT_FLEX_FUSE_SILU=1` | The dense MLP's SiluAndMul is folded into the down projection's activation transform: 64 launches fewer per step, outputs bit-identical to the unfused path (unit tests). | Not isolated: arm `stack` holds all five switches. Microbenchmark 0.19 to 0.20 ms per step (0.7% of a c=1 step). `stack` against `residual` times `gdnglue` at c=1: x1.01 [derived] | `RDNA_HINT_FLEX_FUSE_SILU=0` (only `0` or empty turn it off: `false` counts as on) |
 | `VLLM_RDNA_LM_HEAD_GEMV_MAX_M=32` | The LM head takes the dense GEMV for up to 32 rows (code default 8). It matters only when a step has more than 8 logit rows: MTP=2 with three or more requests (three rows each). At MTP=0 a step has at most `SEQS` = 8 rows and nothing changes. HIP 4 microbenchmark, 12 rows: rocBLAS 11.4 ms, GEMV 5.1 ms; 24 rows: 11.7 and 7.4 ms. | arms `mtp2-nofix` to `mtp2-lmfix` (MTP=2, no other switch): c=4 82.0 to 86.2 tok/s (x1.05), ITL p99 118.8 to 92.6 ms; c=8 98.6 to 100.4; c=1 and c=2 unchanged | `VLLM_RDNA_LM_HEAD_GEMV_MAX_M=8` |
 | `TUNABLEOP_PREFER=rocm7.14-rocblas5.5-hi2-27b-tp2` | TunableOp rows for the rocBLAS prefill GEMMs: the canonical `rocm7.14-rocblas5.5` rows plus 36 rows per rank for this model (gate_up, in_proj_qkvz, qkv and out / o_proj at M = 1023, 1024, 2046 to 2048; in_proj_ba at the census M). A soft preference: used only when the profile is registered for the loaded `librocblas.so.5` (sha256 `f30bb442e9b5...`), otherwise the launcher warns and loads the canonical rows. The rows are build-specific. | arm `tunable`: TTFT 1k/512 c=1 1.51 to 1.41 s, 16k/1k c=1 30.54 to 28.68 s, 32k/2k c=1 75.75 to 72.09 s; output x1.01 to x1.03 at c=1, within noise at c=8; concurrency gate 0 of 480 checks failing with and without the rows | `TUNABLEOP_PREFER=` (empty); `TUNABLEOP_PROFILE=<name>` wins over it |
@@ -111,6 +112,21 @@ Notes on the table:
   (`VLLM_DISABLE_COMPILE_CACHE=1`, `VLLM_USE_AOT_COMPILE=0`), so toggling them between launches is
   safe there. If you turn the cache back on, give each setting its own `VLLM_CACHE_ROOT`
   [inference: the AOT load path was not traced].
+
+## Adopted by other recipes
+
+Some switches have since been taken over by other recipes, each with its own measurement.
+`tests/tools/rdna/test_hi2_recipe_defaults.py`'s `ADOPTED` list names them and fails on any
+other recipe that sets one:
+
+| Recipe | Switches | Since |
+| --- | --- | --- |
+| `27b-awq` | `VLLM_FA_RDNA2_UNFUSED_PREFILL`, `VLLM_RDNA_GEMMA_RESIDUAL_DIRECT`, `VLLM_RDNA_GDN_DECODE_INPLACE`, `VLLM_RDNA_LM_HEAD_GEMV_MAX_M` | 0de9c3d502 |
+| `27b-awq-tp2-w4a16`, and the recipes that source it (the other `27b-awq-tp2-*` and `27b-awq-tp1-rust`) | the same, and `TUNABLEOP_PREFER` (at TP=2 the same model has the same per-rank GEMM shapes) | f9e383304d |
+| `qwen4-35b-mtp0`, and the recipes that source it (`qwen4-35b-tp4`, `qwen4-35b-hi2-tp4`) | `VLLM_RDNA_GDN_DECODE_INPLACE` | #264 |
+| `qwen4-35b-mtp2` | `VLLM_RDNA_GDN_DECODE_INPLACE`; `VLLM_RDNA_LM_HEAD_GEMV_MAX_M=16`, its own value for its 3 to 24 verify rows | #264 |
+
+The adopters set the table's default unless the list above gives their own value.
 
 ## Slots and memory
 

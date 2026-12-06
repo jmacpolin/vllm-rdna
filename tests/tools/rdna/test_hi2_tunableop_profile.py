@@ -26,6 +26,10 @@ RANKS = range(4)
 # gate_up, in_proj_qkvz, qkv, out / o_proj, ba
 NEW_SHAPES = {(17408, 5120), (8192, 5120), (7168, 5120), (5120, 3072), (48, 5120)}
 HI2_RECIPES = ("27b-hi2-tp2", "27b-hi2-tp2-mtp2")
+# The 27B AWQ TP=2 base prefers the profile too (f9e383304d): the same model at the same
+# TP, so the same per-rank prefill GEMM shapes. The recipes that source it inherit the
+# preference without setting it.
+PREFERRING = HI2_RECIPES + ("27b-awq-tp2-w4a16",)
 
 
 def registry():
@@ -86,13 +90,13 @@ def test_new_rows_are_identical_on_every_rank():
         assert {k: v for k, v in rows.items() if k not in canon_r} == new0
 
 
-def test_only_the_hi2_tp2_recipes_prefer_the_profile():
+def test_only_the_27b_tp2_recipes_prefer_the_profile():
     preferring = {}
     for recipe in sorted(RECIPES.glob("*.env")):
         for line in recipe.read_text().splitlines():
             if line.startswith("TUNABLEOP_PREFER="):
                 preferring[recipe.name] = line.partition("=")[2].strip()
-    assert preferring == {f"{name}.env": DERIVED for name in HI2_RECIPES}
+    assert preferring == {f"{name}.env": DERIVED for name in PREFERRING}
     assert DERIVED in registry()
 
 
@@ -152,7 +156,7 @@ def tunableop_line(result):
     return line
 
 
-@pytest.mark.parametrize("recipe", HI2_RECIPES)
+@pytest.mark.parametrize("recipe", PREFERRING)
 def test_recipe_prefers_the_hi2_profile(stub, recipe):
     venv, root, sha = stub
     line = tunableop_line(plan(venv, root, f"RECIPE={recipe}"))
@@ -161,7 +165,7 @@ def test_recipe_prefers_the_hi2_profile(stub, recipe):
     )
 
 
-@pytest.mark.parametrize("recipe", HI2_RECIPES)
+@pytest.mark.parametrize("recipe", PREFERRING)
 def test_empty_prefer_is_the_canonical_rows_arm(stub, recipe):
     venv, root, sha = stub
     line = tunableop_line(plan(venv, root, f"RECIPE={recipe}", "TUNABLEOP_PREFER="))
@@ -169,7 +173,7 @@ def test_empty_prefer_is_the_canonical_rows_arm(stub, recipe):
     assert DERIVED not in line
 
 
-@pytest.mark.parametrize("recipe", HI2_RECIPES)
+@pytest.mark.parametrize("recipe", PREFERRING)
 def test_caller_environment_empty_prefer_wins(stub, recipe):
     venv, root, sha = stub
     line = tunableop_line(plan(venv, root, f"RECIPE={recipe}", TUNABLEOP_PREFER=""))
@@ -177,7 +181,7 @@ def test_caller_environment_empty_prefer_wins(stub, recipe):
     assert DERIVED not in line
 
 
-@pytest.mark.parametrize("recipe", HI2_RECIPES)
+@pytest.mark.parametrize("recipe", PREFERRING)
 def test_explicit_profile_wins_over_the_preference(stub, recipe):
     venv, root, _ = stub
     line = tunableop_line(

@@ -35,7 +35,6 @@ from vllm.transformers_utils.utils import (
 )
 from vllm.utils.torch_utils import common_broadcastable_dtype
 
-from . import qwen4_moe_alias
 from .config_parser_base import ConfigParserBase
 from .repo_utils import (
     file_or_path_exists,
@@ -169,6 +168,8 @@ _CONFIG_REGISTRY: dict[str, type[PreTrainedConfig]] = LazyConfigDict(
     speculators="SpeculatorsConfig",
     openvla="OpenVLAConfig",
     ovis="OvisConfig",
+    qwen4_moe="Qwen4MoeConfig",
+    qwen4_moe_text="Qwen4MoeTextConfig",
     ultravox="UltravoxConfig",
     step3_vl="Step3VLConfig",
     step3_text="Step3TextConfig",
@@ -378,19 +379,6 @@ class HFConfigParser(ConfigParserBase):
             )
         if model_type is None and (architectures := config_dict.get("architectures")):
             model_type = _ARCHITECTURE_TO_MODEL_TYPE.get(architectures[0])
-        # Qwen4-35B-A3B (qwen4_moe): Flash-Next's architecture at other sizes, under a
-        # name the pinned transformers does not know; read as qwen4_exp (the names
-        # only: transformers_utils/qwen4_moe_alias.py)
-        qwen4_moe_as_exp = qwen4_moe_alias.needs_alias(config_dict)
-        if qwen4_moe_as_exp:
-            config_dict = qwen4_moe_alias.as_qwen4_exp(config_dict)
-            model_type = qwen4_moe_alias.AS_MODEL_TYPE
-            logger.info_once(
-                "%s: qwen4_moe is read as %s (Qwen4-35B-A3B: Flash-Next's "
-                "architecture under a new name; the sizes are the checkpoint's)",
-                model,
-                model_type,
-            )
         # Allow hf_overrides to override model_type before checking _CONFIG_REGISTRY
         if (hf_overrides := kwargs.pop("hf_overrides", None)) is not None:
             if isinstance(hf_overrides, dict) and "model_type" in hf_overrides:
@@ -420,13 +408,7 @@ class HFConfigParser(ConfigParserBase):
             )
 
         rope_parameters = config_dict.get("rope_parameters") or {}
-        if qwen4_moe_as_exp and model_type == qwen4_moe_alias.AS_MODEL_TYPE:
-            from transformers import CONFIG_MAPPING
-
-            # built from the renamed dict: AutoConfig would read qwen4_moe from disk
-            kwargs.setdefault("name_or_path", str(model))
-            config = CONFIG_MAPPING[model_type].from_dict(config_dict, **kwargs)
-        elif model_type == "gemma4_text" and "full_attention" in rope_parameters:
+        if model_type == "gemma4_text" and "full_attention" in rope_parameters:
             from transformers import Gemma4TextConfig
 
             # Published DSpark configs mix redundant scalar entries with per-layer

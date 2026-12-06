@@ -82,7 +82,11 @@ from vllm.v1.worker.ubatching import dbo_current_ubatch_token_offset
 
 from ..common.hyperconnection import is_hc_sequence_parallel_enabled
 from . import mono_decode_rdna2
-from .hyperconnection import GatedResidual, HyperConnectionConfig
+from .hyperconnection import (
+    GatedResidual,
+    HyperConnectionConfig,
+    fill_hc_alignment_padding,
+)
 from .low_latency_gemm import enable_qwen4_exp_low_latency_gemm
 from .ops.sequence_parallel import sp_reduce_scatter, sp_shard
 from .ple_layer import Qwen4ExpPLELayer
@@ -92,7 +96,8 @@ logger = init_logger(__name__)
 
 # Transformers v5.18 renamed `qwen_sparse_attention` to `indexed_attention`
 # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
-_QSA_LAYER_TYPES = ("qwen_sparse_attention", "indexed_attention")
+# Checkpoints name QSA layers "full_attention"; the indexer fields mark them.
+_QSA_LAYER_TYPES = ("qwen_sparse_attention", "indexed_attention", "full_attention")
 
 
 def _qwen4_exp_store_mtp_hidden(dst: torch.Tensor, src: torch.Tensor) -> None:
@@ -501,10 +506,19 @@ class Qwen4ExpModel(nn.Module):
             if layer_type in _QSA_LAYER_TYPES
             and getattr(config, "indexer_n_heads", None) is not None
         )
+        embed_quant = (
+            vllm_config.quant_config
+            if vllm_config.quant_config is not None
+            and vllm_config.quant_config.get_name() == "hi2"
+            else None
+        )
         self.embed_tokens: VocabParallelEmbedding | PPMissingLayer
         if get_pp_group().is_first_rank:
             self.embed_tokens = VocabParallelEmbedding(
-                self.vocab_size, config.hidden_size
+                self.vocab_size,
+                config.hidden_size,
+                quant_config=embed_quant,
+                prefix=maybe_prefix(prefix, "embed_tokens"),
             )
         else:
             self.embed_tokens = PPMissingLayer()
@@ -762,6 +776,7 @@ class Qwen4ExpModel(nn.Module):
             weights,
             mapper=mapper,
         )
+        fill_hc_alignment_padding(self)
         return loaded
 
 
@@ -809,11 +824,11 @@ class Qwen4ExpForCausalLM(
         self.model = Qwen4ExpModel(
             vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
         )
-        # EXL3 checkpoints quantize the head (trellis/suh/svh); other formats
-        # ship it dense.
+        # EXL3 / HI2 checkpoints may quantize the head; other formats ship it dense.
         head_quant = (
             self.quant_config
-            if self.quant_config is not None and self.quant_config.get_name() == "exl3"
+            if self.quant_config is not None
+            and self.quant_config.get_name() in ("exl3", "hi2")
             else None
         )
         # Only the last stage computes logits. Keeping the head elsewhere would

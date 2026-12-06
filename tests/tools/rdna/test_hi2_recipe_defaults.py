@@ -4,7 +4,9 @@
 
 The "Switches" table of docs/rdna2/hi2-27b-tp2-serving.md is the contract: one row per
 switch, the recipe default in the first cell and the one-line opt-out in the last. The
-code defaults stay off; only these two recipes turn the switches on.
+code defaults stay off. These two recipes turn every switch on; the recipes in ADOPTED
+took some of them over later, each with its own measurement, and no other recipe may
+set one.
 
 ``serve_rdna.sh PRINT=1`` resolves a recipe the way a launch does (a stub venv keeps
 it off torch and the GPUs), so these tests read what a server would be started with,
@@ -36,6 +38,27 @@ VALIDATED = {
     "TUNABLEOP_PREFER",
 }
 NOT_EXPORTED = {"TUNABLEOP_PREFER"}  # read by the launcher, not by the server
+# Recipes beyond HI2 that set table switches, and which ones: the 27B AWQ recipes took
+# the validated 27B switches (0de9c3d502 for 27b-awq, f9e383304d for the TP=2 base the
+# other 27b-awq-tp* recipes source), and Qwen4-35B-A3B's recipes the in-place GDN decode
+# and, at MTP=2, the LM-head GEMV row cap (#264). A recipe that sources one of these
+# inherits its switches without assigning them, so it is not listed.
+_AWQ_27B = {
+    "VLLM_FA_RDNA2_UNFUSED_PREFILL",
+    "VLLM_RDNA_GEMMA_RESIDUAL_DIRECT",
+    "VLLM_RDNA_GDN_DECODE_INPLACE",
+    "VLLM_RDNA_LM_HEAD_GEMV_MAX_M",
+}
+ADOPTED = {
+    "27b-awq": _AWQ_27B,
+    "27b-awq-tp2-w4a16": _AWQ_27B | {"TUNABLEOP_PREFER"},
+    "qwen4-35b-mtp0": {"VLLM_RDNA_GDN_DECODE_INPLACE"},
+    "qwen4-35b-mtp2": {"VLLM_RDNA_GDN_DECODE_INPLACE", "VLLM_RDNA_LM_HEAD_GEMV_MAX_M"},
+}
+# An adopter's own value where it is not the table's default. qwen4-35b-mtp2 caps the
+# LM-head GEMV at 16 rows: measured against rocBLAS for its 3 to 24 verify rows
+# (its header, mtp2-hip vs mtp2-n32, 2026-12-04).
+OWN_VALUE = {("qwen4-35b-mtp2", "VLLM_RDNA_LM_HEAD_GEMV_MAX_M"): "16"}
 DROPPED = (
     "HIP_VISIBLE_DEVICES",
     "GPUIDS",
@@ -194,8 +217,10 @@ def test_trailing_argument_wins_over_the_caller_environment(venv, name):
 
 @pytest.mark.parametrize("name", HI2)
 def test_gdn_in_place_keeps_its_prerequisite(name):
-    """The in-place GDN decode needs the conv1d update kernel off, else it warns and
-    keeps the per-layer arenas."""
+    """The recipes keep the Triton conv1d update they were measured with. Until #264
+    the in-place GDN decode needed it (with the HIP update it warned and kept the
+    per-layer arenas); both updates now skip NULL slots, so this pins the measured
+    configuration, not a prerequisite."""
     assert recipe_values(name)["VLLM_CAUSAL_CONV1D_RDNA2_UPDATE"] == "0"
 
 
@@ -252,8 +277,30 @@ def test_prefill_gemm_recipe_line_follows_the_table():
 
 
 def test_no_other_recipe_sets_a_switch():
+    """Only HI2 and the ADOPTED recipes set table switches, and each adopter exactly
+    the ones listed for it: a new recipe that copies one in fails here until it is
+    listed with its reason."""
     keys = set(switch_table())
     for path in sorted(RECIPES.glob("*.env")):
         if path.stem in HI2:
             continue
-        assert not keys & recipe_keys(path.stem), path.name
+        assert keys & recipe_keys(path.stem) == ADOPTED.get(path.stem, set()), path.name
+
+
+@pytest.mark.parametrize("name", sorted(ADOPTED))
+def test_adopted_switches_take_the_table_defaults(name):
+    """An adopter sets the table's default, so the measured effect carries over, unless
+    OWN_VALUE gives its own."""
+    table, values = switch_table(), recipe_values(name)
+    for key in ADOPTED[name]:
+        expected = OWN_VALUE.get((name, key), table[key][0])
+        assert values[key] == expected, (name, key)
+
+
+def test_adopted_lists_real_recipes_and_switches():
+    keys = set(switch_table())
+    for name, adopted in ADOPTED.items():
+        assert (RECIPES / f"{name}.env").is_file(), name
+        assert adopted <= keys, (name, adopted - keys)
+    for name, key in OWN_VALUE:
+        assert key in ADOPTED[name], (name, key)
